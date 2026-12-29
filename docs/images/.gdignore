@@ -1,0 +1,2 @@
+# Keep README screenshot assets out of the Godot import pass and the exported
+# build: they are documentation, not game resources.
