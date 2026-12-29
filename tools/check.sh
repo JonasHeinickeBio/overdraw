@@ -12,22 +12,26 @@
 #                   .gd file. The import step *prints* parse errors but still
 #                   exits 0, so it is not a gate by itself; --check-only exits
 #                   non-zero on a parse error.
-#   3. tests        GUT (vendored in addons/gut) over res://tests.
-#                   The exit code alone lies on Godot, so this greps the log too.
+#   3. tests        GUT (vendored in addons/gut) over res://tests, under a
+#                   timeout and gated on its output: an addon that fails to load
+#                   exits 0 (9.4.0 on Godot 4.6+) or hangs (a newer GUT on an
+#                   older engine), so the exit code alone proves nothing.
 #   4. GUI boot     godot --headless --quit-after 20 runs the real main scene:
 #                   scenes/main.tscn plus the whole programmatic UI in
-#                   scripts/ui/main.gd. Nothing else here touches that code.
+#                   scripts/ui/main.gd. Nothing else here boots that scene the
+#                   way the engine does.
 #   5. UI drive     scripts/tools/ui_smoke.gd instantiates the same scene and
 #                   calls the handlers the buttons are wired to (START, HIT,
 #                   STAY, NEXT ROUND, action target, bot timer).
 #
-# Steps 4 and 5 gate on stderr, not just the exit code, because Godot exits 0
-# even when a script blew up at runtime (proved below) — and they run under a
-# timeout, because a script error that stops a SceneTree script before its
-# quit() call leaves the engine running forever.
+# Stages 3, 4 and 5 gate on the run's output and not only on its exit code,
+# because Godot exits 0 even when a script blew up at runtime (proved below) —
+# and all three run under a timeout, because a script error that stops a
+# SceneTree script before its quit() call leaves the engine running forever.
 #
 # Usage: tools/check.sh    (run it from anywhere; paths resolve themselves)
 #        GODOT=/path/to/godot tools/check.sh
+#        GUT_TIMEOUT=180 SMOKE_TIMEOUT=90 tools/check.sh   (seconds)
 set -euo pipefail
 
 SELF="${BASH_SOURCE[0]}"
@@ -57,7 +61,45 @@ if [ ! -f "$ROOT/project.godot" ]; then
 	exit 1
 fi
 
-echo "== Godot: $BIN ($("$BIN" --version 2>/dev/null || echo 'unknown version'))"
+ENGINE_VERSION="$("$BIN" --version 2>/dev/null)" || ENGINE_VERSION="unknown version"
+echo "== Godot: $BIN ($ENGINE_VERSION)"
+
+# ------------------------------------------------------------- gate plumbing
+#
+# The three output-gated stages need the same three things: the wrapper to put a
+# run's wall clock on, the shape of the noise every engine is allowed to print,
+# and a way to ask which engine is actually running.
+TIMEOUT_BIN="$(command -v timeout || true)"
+GUT_TIMEOUT="${GUT_TIMEOUT:-180}"    # the suite itself takes ~5s, fuzz included
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-90}"
+
+# Allowlist 1, for every output-gated stage: the engine's own exit-time
+# resource-leak report. The GUI-smoke block below documents why it is allowed;
+# stage 3 sees the same lines when GUT tears down the UI it instantiated. Only
+# this exact shape, which is byte-stable across engines, and nothing else.
+LEAK_BASELINE='^ERROR: [0-9]+ RID allocations of type .+ were leaked at exit\.$'
+
+# engine_at_least <major> <minor> — ask the binary we are about to run. check.sh
+# carries no pinned version of its own to compare against (the pin lives in
+# .github/workflows/ci.yml), and `--version` prints either spelling of the
+# version: "4.3.stable.official.77dcf97d8" or "4.6.3.stable.official.7d41c59c4".
+# Output we cannot parse counts as the *older* engine, so an unknown version
+# never buys itself the looser gate.
+engine_at_least() {
+	local major="${ENGINE_VERSION%%.*}" rest minor
+	rest="${ENGINE_VERSION#*.}"
+	minor="${rest%%.*}"
+	case "${major}${minor}" in
+		'' | *[!0-9]*) return 1 ;;
+	esac
+	if [ "$major" -gt "$1" ]; then
+		return 0
+	fi
+	if [ "$major" -eq "$1" ] && [ "$minor" -ge "$2" ]; then
+		return 0
+	fi
+	return 1
+}
 
 echo
 echo "==> [1/5] Project import (compile + class_name cache)"
@@ -96,34 +138,101 @@ if [ ! -d "$ROOT/tests" ]; then
 	echo "FAIL: tests/ is missing — nothing to run." >&2
 	exit 1
 fi
-# Engine and addon versions drift together (docs/BUILD.md): GUT 9.4.0 on Godot
-# 4.6+ logs "SCRIPT ERROR: ... gut_loader.gd:35" once per run because 4.6 removed
-# debug/gdscript/warnings/exclude_addons, and still exits 0 — a bare exit code
-# would ride that through green. So capture the run (tee, not redirect: stage 3
-# prints the test count) and gate on its contents as well. Nothing here is
-# allowed through: the pinned 4.3 + vendored 9.4.0 baseline logs zero of these.
+
+# Allowlist 2, engine-conditional. Godot 4.6 removed the project setting
+# debug/gdscript/warnings/exclude_addons, so vendored GUT 9.4.0's loader assigns
+# the missing setting to a typed bool and the engine logs, once per run,
+#
+#   SCRIPT ERROR: Trying to assign value of type 'Nil' to a variable of type 'bool'.
+#             at: _static_init (res://addons/gut/gut_loader.gd:35)
+#
+# and then still exits 0 with every test passing (measured on 4.6.3/4.7.2/4.8 — the
+# wording and the location are byte-identical on all three, docs/BUILD.md). That line
+# is an engine/addon version artifact and not our bug, so allow exactly it, and only on
+# the engines that produce it: the same line on the pinned 4.3 means the addon really
+# did fail to load, which is the whole reason this gate exists. Both halves are
+# required — the message alone would also excuse one of our own scripts assigning Nil
+# to a bool, and the location alone would excuse whatever code sits on line 35 after a
+# re-vendor. Delete the entry when the planned engine bump lands GUT 9.7.1, which no
+# longer reads that setting.
+GUT_QUIRK='^SCRIPT ERROR: Trying to assign value of type .Nil. to a variable of type .bool.\..*at: .*gut_loader\.gd:35'
+gut_allow="$LEAK_BASELINE"
+if engine_at_least 4 6; then
+	gut_allow="$gut_allow|$GUT_QUIRK"
+fi
+
 gut_log="$(mktemp "${TMPDIR:-/tmp}/overdraw-gut.XXXXXXXX")"
+gut_cmd=("$BIN" --headless --path "$ROOT" -s res://addons/gut/gut_cmdln.gd
+	-gdir=res://tests -ginclude_subdirs -gexit)
+if [ -n "$TIMEOUT_BIN" ]; then
+	gut_cmd=("$TIMEOUT_BIN" -k 5 "$GUT_TIMEOUT" "${gut_cmd[@]}")
+fi
 gut_status=0
-"$BIN" --headless --path "$ROOT" -s res://addons/gut/gut_cmdln.gd \
-	-gdir=res://tests -ginclude_subdirs -gexit 2>&1 | tee "$gut_log" || gut_status=$?
-gut_errors="$(grep -E 'SCRIPT ERROR|USER ERROR|Parse Error' "$gut_log" || true)"
+# tee, not a redirect: the live stream is GUT's own summary, and the test/assert
+# counts in it are what a CI reader wants to see; the copy is what we gate on.
+"${gut_cmd[@]}" 2>&1 | tee "$gut_log" || gut_status=$?
+
+# Godot puts the *location* of a script error on the line after its message
+# ("SCRIPT ERROR: <msg>" then "          at: fn (res://file.gd:35)"), which a
+# line-at-a-time grep cannot pair with the message it belongs to. Fold each frame
+# line onto its message first, so an allowlist entry can name the file and line
+# instead of the engine's generic wording ("assign value of type 'Nil'...") that
+# unrelated bugs in our own code would produce too.
+gut_flat="$(awk '
+	/^[ \t]*at: / { if (rec != "") { rec = rec " " $0; next } }
+	{ if (rec != "") print rec; rec = $0 }
+	END { if (rec != "") print rec }
+' "$gut_log")"
+# The PASS line echoes what the allowlists swallowed, so a jump in either count is
+# visible in the CI log rather than silently tolerated. On an engine below 4.6 a
+# non-zero quirk count can only ever accompany a FAIL — there the line is not allowed.
+gut_leaks="$(grep -Ec "$LEAK_BASELINE" "$gut_log" || true)"
+gut_skew="$(printf '%s\n' "$gut_flat" | grep -Ec "$GUT_QUIRK" || true)"
+gut_errors="$(printf '%s\n' "$gut_flat" \
+	| grep -Ev "$gut_allow" \
+	| grep -E 'ERROR:|SCRIPT ERROR|Parse Error' || true)"
+
+gut_verdict=""
+if [ "$gut_status" -eq 124 ]; then
+	gut_verdict="hung: still running after the ${GUT_TIMEOUT}s timeout"
+elif [ "$gut_status" -ne 0 ]; then
+	gut_verdict="godot exited $gut_status"
+elif [ -n "$gut_errors" ]; then
+	gut_verdict="exit code was clean, but the run logged errors"
+fi
+if [ -n "$gut_verdict" ]; then
+	echo "FAIL: GUT tests ($gut_verdict)"
+	if [ "$gut_status" -eq 124 ]; then
+		echo "      A GUT that does not match the engine does not always fail fast:"
+		echo "      a newer GUT on an older engine cannot even parse, and the run"
+		echo "      hangs instead (measured: 9.5.0 on 4.4.1, 9.7.1 on 4.3). Check"
+		echo "      the engine <-> GUT pairing table in AGENTS.md / docs/BUILD.md,"
+		echo "      then re-run this stage by hand:"
+		printf '      %s\n' "${gut_cmd[*]}"
+	fi
+	# The lines that failed the gate, verbatim, whatever the verdict was: a bare exit
+	# code is not enough to debug a headless Godot failure in CI, and on a hang or a
+	# non-zero exit the offending line is often far above the tail of the log.
+	if [ -n "$gut_errors" ]; then
+		printf '%s\n' "$gut_errors" | sed 's/^/    | /'
+	fi
+	printf '%s\n' "$gut_flat" | grep -Ev "$LEAK_BASELINE" | tail -10 | sed 's/^/    > /'
+	rm -f "$gut_log"
+	exit 1
+fi
 rm -f "$gut_log"
-if [ "$gut_status" -ne 0 ]; then
-	echo "FAIL: GUT tests (godot exited $gut_status)"
-	exit 1
-fi
-if [ -n "$gut_errors" ]; then
-	echo "FAIL: GUT tests (exit code was clean, but the run logged errors)"
-	printf '%s\n' "$gut_errors" | sed 's/^/    | /'
-	exit 1
-fi
-echo "PASS: GUT tests"
+echo "PASS: GUT tests (${gut_leaks} RID-leak line(s), ${gut_skew} gut_loader.gd:35 line(s) filtered)"
 
 # ------------------------------------------------------------ GUI smoke (4/5)
 #
-# GUT only exercises scripts/core: the whole GUI layer (scripts/ui/main.gd, which
-# builds every control in code from scenes/main.tscn) had no automated check at
-# all. These two steps boot it headlessly.
+# GUT does reach the GUI layer now: tests/test_hotseat_ui.gd pins
+# scripts/ui/main.gd's seat-naming contract and tests/test_ui_picking.gd
+# instantiates scenes/main.tscn and pushes real mouse events through the engine's
+# hit-test. What neither does is boot the project the way the engine does. That is
+# what these two steps are for: stage 4 runs main.tscn as the project main_scene
+# (every control main.gd builds in code, from _ready() through the bot timer), and
+# stage 5 drives the whole handler sequence — START, HIT, STAY, NEXT ROUND, an
+# action target — in one process. Nothing else here touches those paths.
 #
 # Known-clean baseline — what an *error-free* run prints on stderr here, from
 # Godot 4.3.stable on this machine (byte-identical across runs of a step; the
@@ -148,9 +257,6 @@ echo "PASS: GUT tests"
 # The exit code alone is not a gate: a runtime `Invalid call` in _ready() still
 # exits 0, and a script error that skips a SceneTree script's quit() call hangs
 # the run — hence the grep plus the timeout.
-SMOKE_LEAK_BASELINE='^ERROR: [0-9]+ RID allocations of type .+ were leaked at exit\.$'
-SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-90}"
-TIMEOUT_BIN="$(command -v timeout || true)"
 
 gui_smoke() {
 	# gui_smoke <label> <required-marker-or-empty> <godot args...>
@@ -165,9 +271,9 @@ gui_smoke() {
 	"${cmd[@]}" >"$log" 2>&1 || status=$?
 
 	local unexpected leaks verdict
-	unexpected="$(grep -Ev "$SMOKE_LEAK_BASELINE" "$log" \
+	unexpected="$(grep -Ev "$LEAK_BASELINE" "$log" \
 		| grep -E 'ERROR:|SCRIPT ERROR|Parse Error' || true)"
-	leaks="$(grep -Ec "$SMOKE_LEAK_BASELINE" "$log" || true)"
+	leaks="$(grep -Ec "$LEAK_BASELINE" "$log" || true)"
 	verdict=""
 
 	if [ "$status" -eq 124 ]; then
@@ -186,7 +292,7 @@ gui_smoke() {
 		echo "FAIL: $label ($verdict)"
 		# Whatever the reason, show what the run said minus the baseline noise:
 		# a bare exit code is not enough to debug a headless Godot failure in CI.
-		grep -Ev "$SMOKE_LEAK_BASELINE" "$log" | tail -20 | sed 's/^/    | /'
+		grep -Ev "$LEAK_BASELINE" "$log" | tail -20 | sed 's/^/    | /'
 		rm -f "$log"
 		return 1
 	fi
