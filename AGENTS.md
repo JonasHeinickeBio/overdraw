@@ -82,11 +82,19 @@ tools/check.sh  the quality gate (import, parse, GUT, headless GUI smoke)
 overdraw        bash wrapper around `godot --headless -s res://scripts/cli/cli.gd --`
 ```
 
-Seat naming is a working convention, not cosmetics: `main.gd _is_bot()` recognises
-a bot by its `Bot` name prefix, and both frontends number bots from **1**
-(`Bot 1..N`). The UI names the local seat `You` and its extra hot seats
-`Player 2..N`; the CLI names its human seats `Human 1..N`. `ui_smoke.gd` asserts
-the `You` / `Bot 1..N` spelling so the two frontends cannot drift apart silently.
+Seat naming is a working convention, not cosmetics: `main.gd bot_named()` is the
+contract — a seat is bot-driven exactly when its name starts with `Bot` — and
+`main.gd seat_names(total, humans)` is what produces the names. Bots are numbered
+from **1** and *counted*, not read off the seat index (`Bot 1..N`), which is how
+the CLI names them too (`cli.gd` `_cmd_new`: `Human 1..N`, `Bot 1..N`). With one
+local human the UI names that seat `You`; as soon as the menu's **Humans** control
+asks for two or more, the human seats are `Player 1..h` and `You` is not used at
+all. A table with `humans >= 2` is pass-and-play: the only hand on screen is the
+one belonging to the human holding the device, and every change of hands stops at
+a "Pass to Player N — press READY" gate before that player's turn is drawn.
+`ui_smoke.gd` asserts the `You` / `Bot 1..N` spelling and
+`tests/test_hotseat_ui.gd` pins `seat_names()` and `bot_named()`, so the two
+frontends cannot drift apart silently.
 
 Both frontends consume `GameState` and nothing else. Rule changes go in
 `scripts/core`, never in the UI or CLI. The engine never calls into a frontend;
@@ -280,10 +288,48 @@ Rules of thumb:
   engine running, i.e. a hanging CI job (the gate's `timeout` is what stops it).
 - **`--quit-after <N>` needs N ≥ 1.** `--quit-after 0` never quits. `20` frames is
   enough for `_ready()`, one layout pass and the bot `Timer` to be set up.
+- **A MarginContainer puts every child at the same rect** — it is a frame, not a
+  stacker. Five rows added straight to one overlap in a single minimum-height band
+  and no size flag rescues them; that was `main.gd`'s table until the rows got one
+  `VBoxContainer` between them and the margin (`_build_table`). Containers only
+  honour `size_flags_vertical` on their *own* children, so a row that must grow has
+  to sit in a real BoxContainer. The headless gate cannot see a broken layout (it
+  asserts no pixels), so `scripts/tools/capture_shots.gd` now fails the capture if
+  the rows stop stacking one below the other.
+- **Godot 4.3 can blame the wrong line for a bad quote inside an array literal.** A
+  mismatched `"` in one element of a `const A = [...]` comes back as
+  `Parse Error: Expected closing "]"` pointing *past* the real culprit. When a parse
+  error makes no sense, bisect the literal (cut elements out and re-run
+  `--check-only`) before trusting the reported line.
+- **GDScript has no adjacent-string-literal concatenation.** `"a" "b"` is a parse
+  error, not `"ab"`: join with `+`, and use `\n` inside one literal for a long line.
+  (The C/Python habit is what produces the misleading error just above.)
+- **A `-s` driver cannot infer types from untyped UI members.** `main.gd` has no
+  `class_name`, so `var label := ui.message_label` dies with "Cannot infer the type
+  of 'label' variable" — write the type (`var label: Label = ui.message_label`) or
+  touch the member directly through the untyped value. The same applies to
+  `for child in ui.table.get_children()`: cast to `Control` before using
+  `get_global_rect()`, and say `as Control` on `get_parent()`.
+- **`--headless` draws nothing.** A headless run uses the `RendererDummy` backend,
+  so `--write-movie`, `SubViewport` and window readback all give zero pixels while
+  still exiting 0 — do not chase it, screenshot capture needs an X display:
+  `Xvfb :78 -screen 0 1280x720x24 &` then `DISPLAY=:78 godot --path . -s
+  res://scripts/tools/capture_shots.gd` (`Xvfb` is not on `PATH` here; a working
+  copy sits in the kf6-core24 snap, and on this box `xvfb-run` exported `DISPLAY`
+  but left Godot unable to connect to it, so start the server by hand).
 
 ## Documentation
 
 - **README.md** — user-facing: rules, how to run, CLI reference.
+- **docs/RULES.md** — the full rulebook: every edge case and worked example, cited
+  to `file:line` in `scripts/core`. It outranks the README's short summary wherever
+  the wording differs, so link it instead of restating it — and update it with any
+  rule change.
+- **docs/BUILD.md** — how to build an exported binary (the export presets are
+  generated, never committed).
+- **docs/images/** — the README screenshots. `.gdignore` keeps them out of the
+  import pass and the exported build; `scripts/tools/capture_shots.gd` regenerates
+  them, which needs a display (see Common Pitfalls).
 - **AGENTS.md** (this file) — canonical for agents. Update it when commands,
   layout, versions or the gate change.
 - **CLAUDE.md** — must stay exactly `@AGENTS.md`. Never duplicate content there;
@@ -291,13 +337,20 @@ Rules of thumb:
 
 ## Current Status
 
-MVP complete: rules engine (`scripts/core`), bot opponent (`Bot`), headless
-agent-playable CLI (`scripts/cli` + `./overdraw`), GUI (menu, table, log, bot
-turns), GUT test suite (59 tests), a GDScript parse gate plus a headless GUI
-smoke (`tools/check.sh` + `scripts/tools/ui_smoke.gd`) and GitHub Actions CI
-(`.github/workflows/ci.yml`, also runnable by hand via `workflow_dispatch`).
-Known gaps: single-device local play only (no networking), placeholder art, no
-exported builds; the GUI smoke presses handlers but does not check pixels.
+MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
+headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
+Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
+READY gate), a GUT suite (130 tests / 4713 asserts at this revision —
+`tools/check.sh` stage 3 prints the live count, and it grows with every PR), a
+GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
+`scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
+runnable by hand via `workflow_dispatch`), a tagged release workflow exporting both
+a Linux x86_64 binary and a WebAssembly build (`.github/workflows/release.yml`,
+`v0.1.0` shipped the Linux one), the full rulebook (`docs/RULES.md`) and real
+gameplay screenshots in the README.
+Known gaps: single-device local play only (no networking), placeholder art, and no
+pixel check in CI — the GUI smoke presses handlers without looking at the screen,
+and the capture tool that would catch a visual regression is not a gate.
 
 ## Commit & PR Guidelines
 
