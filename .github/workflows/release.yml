@@ -1,8 +1,9 @@
 name: Release
 
 # Tag-triggered build (v*) plus manual runs from the Actions tab. Every push of a
-# v* tag also publishes (or tops up) a GitHub Release with the binary attached.
-# Tests live in ci.yml; this workflow only exports, smokes and publishes.
+# v* tag also publishes (or tops up) a GitHub Release with the Linux binary and
+# the browser (HTML5) build attached. Tests live in ci.yml; this workflow only
+# exports, smokes and publishes.
 on:
   push:
     tags:
@@ -21,10 +22,15 @@ env:
   GODOT_RELEASE: "4.3-stable"
   PRESET: "Linux/X11"
   OUT: "build/overdraw.x86_64"
+  # The web export is a folder of static files; export_path is its index.html
+  # and the engine/game-data files are written next to it.
+  WEB_PRESET: "Web"
+  WEB_DIR: "export/web"
+  WEB_OUT: "export/web/index.html"
 
 jobs:
   export:
-    name: Export Linux x86_64
+    name: Export Linux x86_64 + Web
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,17 +46,20 @@ jobs:
           godot --version
 
       # The tpz is one ~1.07 GB asset that carries every platform's templates;
-      # only the Linux ones are extracted (all arches, so changing
+      # only the Linux and Web ones are extracted (all Linux arches, so changing
       # binary_format/architecture needs no new step). Godot looks for them in
       # ~/.local/share/godot/export_templates/<ver>.stable/ and needs the
-      # bundled version.txt to accept them.
-      - name: Install Linux export templates
+      # bundled version.txt to accept them. The web templates stay .zip on disk
+      # (unlike linux_*, which are bare executables) — Godot unpacks the one the
+      # preset selects at export time, and picks web_nothreads_release.zip when
+      # variant/thread_support=false, so all four variants are kept.
+      - name: Install Linux and Web export templates
         run: |
           curl -sSL -o /tmp/templates.tpz \
             "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
           tpl="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
           mkdir -p "$tpl" /tmp/templates
-          unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/version.txt' -d /tmp/templates
+          unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/web_*' 'templates/version.txt' -d /tmp/templates
           mv /tmp/templates/templates/* "$tpl"/
           ls -l "$tpl"
 
@@ -60,10 +69,14 @@ jobs:
         run: godot --headless --editor --quit --path .
 
       # export_presets.cfg is gitignored on purpose (the editor rewrites it with
-      # machine-local paths), so the preset is generated here instead of
+      # machine-local paths), so the presets are generated here instead of
       # committed. This block is the single source of truth; docs/BUILD.md shows
       # how to extract it for a local build. The ';' markers are the only comment
       # style Godot's preset parser accepts, and the extract step drops them.
+      # preset.1 is the browser build: the option names below are the ones Godot
+      # 4.3's web export plugin reads (platform/web/export/export_plugin.cpp),
+      # and thread_support=false selects the web_nothreads_* template so the
+      # page runs on plain static hosting without COOP/COEP headers.
       - name: Write export preset
         run: |
           cat > export_presets.cfg <<'CFG'
@@ -97,6 +110,50 @@ jobs:
           texture_format/etc2_astc=false
           binary_format/architecture="x86_64"
           ; PRESET END
+
+          ; PRESET BEGIN
+          [preset.1]
+
+          name="Web"
+          platform="Web"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="tests/*,addons/gut/*"
+          export_path="export/web/index.html"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.1.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          variant/extensions_support=false
+          variant/thread_support=false
+          vram_texture_compression/for_desktop=true
+          vram_texture_compression/for_mobile=false
+          html/export_icon=true
+          html/custom_html_shell=""
+          html/head_include=""
+          html/canvas_resize_policy=2
+          html/focus_canvas_on_start=true
+          html/experimental_virtual_keyboard=false
+          progressive_web_app/enabled=false
+          progressive_web_app/offline_page=""
+          progressive_web_app/display=1
+          progressive_web_app/orientation=0
+          progressive_web_app/icon_144x144=""
+          progressive_web_app/icon_180x180=""
+          progressive_web_app/icon_512x512=""
+          progressive_web_app/background_color=Color(0, 0, 0, 1)
+          ; PRESET END
           CFG
 
       - name: Export ${{ env.PRESET }}
@@ -127,13 +184,88 @@ jobs:
           ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd "new 1 2 42" status | grep -q "Round 1"
           echo "smoke: checksum verifies, exported binary boots and plays"
 
-      - name: Upload artifact
+      # Second preset, same engine and same import cache: the browser build. The
+      # export writes a folder of static files whose names come from export_path
+      # (index.html + index.js + index.wasm + index.pck + the icon/splash pngs),
+      # so the whole folder is the deliverable.
+      - name: Export ${{ env.WEB_PRESET }}
+        run: |
+          mkdir -p "$WEB_DIR"
+          godot --headless --path . --export-release "$WEB_PRESET" "$WEB_OUT"
+          ls -l "$WEB_DIR"
+
+      # One zip, entries at the archive root: `unzip -d anywhere && open
+      # index.html`, and it is what itch.io/GitHub Pages want (they reject a
+      # nested folder or need an index.html at the top level).
+      - name: Package web build
+        run: |
+          # The asset name carries the version, so it has to be the tag on a tag
+          # run and something stable on workflow_dispatch (no tag exists there).
+          case "$GITHUB_REF" in
+            refs/tags/*) ver="$GITHUB_REF_NAME" ;;
+            *) ver="dev" ;;
+          esac
+          echo "WEB_ZIP=overdraw-web-$ver.zip" >> "$GITHUB_ENV"
+          mkdir -p dist
+          ( cd "$WEB_DIR" && zip -qr "$GITHUB_WORKSPACE/dist/overdraw-web-$ver.zip" . )
+          ( cd dist && sha256sum "overdraw-web-$ver.zip" > "overdraw-web-$ver.zip.sha256" )
+          ls -l dist
+          cat "dist/overdraw-web-$ver.zip.sha256"
+
+      # No browser is installed on the runner, so this checks the shipped bytes
+      # instead of a live boot: the checksum verifies side by side (the same
+      # contract as the Linux asset), every file index.html loads is present,
+      # the wasm carries its magic number, and the page really is the
+      # thread-free variant (GODOT_THREADS_ENABLED = false), which is what makes
+      # plain static hosting enough. The real browser boot is proven locally and
+      # again on the published asset; see docs/BUILD.md.
+      - name: Smoke test web build
+        run: |
+          cd dist
+          sha256sum -c "$WEB_ZIP.sha256"
+          unzip -qo "$WEB_ZIP" -d unpacked
+          cd unpacked
+          for f in index.html index.js index.wasm index.pck; do
+            test -s "$f" || { echo "FAIL: $f missing or empty in $WEB_ZIP"; exit 1; }
+          done
+          [ "$(od -An -tx1 -N4 index.wasm | tr -d ' \n')" = "0061736d" ] \
+            || { echo "FAIL: index.wasm is not a WebAssembly module"; exit 1; }
+          grep -q 'GODOT_THREADS_ENABLED = false' index.html \
+            || { echo "FAIL: index.html is not the thread-free build"; exit 1; }
+          # Served over http (not file://), every referenced asset must answer.
+          python3 -m http.server 8123 >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          ready=no
+          for _ in $(seq 1 50); do
+            if curl -sf -o /dev/null http://127.0.0.1:8123/index.html; then ready=yes; break; fi
+            sleep 0.2
+          done
+          [ "$ready" = yes ] || { echo "FAIL: local server never came up"; exit 1; }
+          for f in index.html index.js index.wasm index.pck; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -I "http://127.0.0.1:8123/$f")"
+            echo "GET /$f -> $code"
+            [ "$code" = "200" ] || { echo "FAIL: /$f served as $code"; exit 1; }
+          done
+          echo "web smoke: checksum verifies, wasm is wasm, all four files serve"
+
+      - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
           name: overdraw-linux-x86_64
           path: |
             build/overdraw.x86_64
             build/overdraw.x86_64.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: overdraw-web
+          path: |
+            dist/${{ env.WEB_ZIP }}
+            dist/${{ env.WEB_ZIP }}.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -145,13 +277,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or headless: ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. Checksum: sha256sum -c overdraw.x86_64.sha256"
+          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or headless: ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. Checksum: sha256sum -c overdraw.x86_64.sha256
+
+          Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256"
           if gh release view "$tag" >/dev/null 2>&1; then
             # Release already exists (re-run of an older tag): top the assets up.
-            gh release upload "$tag" "$OUT" "${OUT}.sha256" --clobber \
+            gh release upload "$tag" "$OUT" "${OUT}.sha256" \
+              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" --clobber \
               || echo "::warning::could not attach assets to release $tag"
           else
             gh release create "$tag" "$OUT" "${OUT}.sha256" \
+              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" \
               --verify-tag --title "Overdraw $tag" --notes "$notes" \
               || echo "::warning::could not create release for $tag (tag missing?)"
           fi
