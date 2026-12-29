@@ -98,9 +98,11 @@ trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
 
 > In `cmd` mode quoting is optional: a command word starts a new command, so
 > `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
-> Only a single-word target works for `action <name>` unquoted — prefer the seat
-> index. Each `cmd` invocation is its own process, so a game never carries over
-> between them; use the piped stdin form for a multi-command session.
+> The words after it are grouped by each command's arguments — `action` takes a
+> target (so `action drop` is one command), the number-taking commands accept
+> only numbers — so quoting an argument never changes what it means. Each `cmd`
+> invocation is its own process, so a game never carries over between them; use
+> the piped stdin form for a multi-command session.
 
 ### CLI command reference
 
