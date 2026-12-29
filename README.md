@@ -1,0 +1,229 @@
+# Overdraw
+
+A push-your-luck card game, built in Godot 4.3 with GDScript. You collect
+number cards and try to hold as many *different* values as you can before you
+draw a duplicate and lose the round — bank early and you're safe, bank late and
+you're rich, and the first player to 200 points across rounds wins. The project
+is built around one idea: the entire rules engine (`scripts/core/`) is a pure,
+seeded, node-free state machine, so the same game that renders in the Godot UI
+also runs headlessly through a command-line frontend designed to be played
+end-to-end by an AI agent or a shell script.
+
+---
+
+## Rules
+
+**Goal.** First player to reach **200 total points** across rounds wins. The
+target is checked at the end of each round; if two players cross it in the same
+round, the one sitting at the earlier seat wins.
+
+### Deck composition — 94 cards
+
+| Count | Cards | Copies | Effect |
+|------:|-------|--------|--------|
+| 79 | number cards | `0` ×1; each `1`–`12` in *N* copies | worth their face value |
+| 4 | bonus cards | `+2` ×2, `+6` ×1, `+10` ×1 | added to the round base |
+| 2 | multiplier card | `×2` ×2 | doubles the round base |
+| 3 | **Anchor** | | force an opponent to bank their round immediately |
+| 3 | **Squall** | | force an opponent to draw 3 cards (a bust stops the rest) |
+| 3 | **Parachute** | | kept in hand; cancels one bust (one duplicate draw) |
+
+79 + 4 + 2 + 9 = 94. Number 0 is worth nothing but is still a number, so
+drawing a second `0` busts you like any other duplicate.
+
+### Round flow
+
+1. **Opening deal.** Every player takes one card. A number or modifier card
+   stays in their row; a **Parachute** is held in hand; an **Anchor** or
+   **Squall** showing up in the opening deal is discarded (there is no target
+   yet).
+2. **Turns.** Starting from the dealer seat (which rotates each round), players
+   alternate:
+   - **HIT** — draw one card. Drawing a number you already hold is a **BUST**:
+     you lose everything gathered this round (unless you hold a Parachute,
+     which is spent to absorb the duplicate). Drawing **Anchor** or **Squall**
+     pauses the turn until you choose a target (`action`) or drop the card
+     (`drop`); your turn then continues.
+   - **STAY** — bank the round and sit out until the round ends.
+   - A HIT always ends the seat's turn — a bust included — except while an
+     Anchor or Squall is waiting for a target. If the deck has run out, the
+     HIT draws nothing and just passes the turn (no reshuffle mid-round).
+   - Reach **7 unique numbers** and you trigger **OVERDRAW**: a flat +15 at
+     scoring — and the round continues, you may keep drawing.
+3. **Round end.** When no player is left in play, everyone who did not bust
+   scores. Then the next round starts with a fresh shuffled deck.
+
+### Scoring
+
+```
+round score = (sum of number values + sum of bonus values) × multiplier + 15 × overdraw
+```
+
+`multiplier` is 2 when the row holds a `×2` card, otherwise 1. Overdraw
+contributes the flat 15 shown above, once per round.
+
+---
+
+## How to run
+
+You need [Godot 4.3+](https://godotengine.org/download) (standard build, GDScript
+is enough). Nothing else to install — the test framework is vendored.
+
+### GUI
+
+```bash
+godot --path .          # or open project.godot in the editor and press F5
+```
+
+Pick the number of seats (2–8), optionally fill the extra seats with bots, set a
+seed (0 = random) and press **START**. Bots play themselves with a short delay so
+turns stay readable; "How to play" repeats the rules in-game.
+
+### CLI (headless)
+
+The `./overdraw` wrapper is the same game without a window:
+
+```bash
+./overdraw                              # stdin session (pipe commands in, or type + Ctrl-D)
+GODOT=/path/to/godot ./overdraw         # if godot / godot4 are not on PATH
+./overdraw cmd "new 1 2 42" "hit" "stay" # one-shot: run the commands, then exit
+./overdraw cmd new 1 2 42 hit stay      # same thing, unquoted
+printf 'new 1 2 42\nautoall\n' | ./overdraw   # scripted, via stdin
+```
+
+The wrapper resolves the binary in this order: `$GODOT`, then `godot`, then
+`godot4` on `PATH`, then runs
+`godot --headless --path <repo> -s res://scripts/cli/cli.gd -- <your args>`. The
+trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
+
+> In `cmd` mode quoting is optional: a command word starts a new command, so
+> `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
+> Only a single-word target works for `action <name>` unquoted — prefer the seat
+> index. Each `cmd` invocation is its own process, so a game never carries over
+> between them; use the piped stdin form for a multi-command session.
+
+### CLI command reference
+
+| Command | Aliases | Description |
+|---------|---------|-------------|
+| `new <humans> <bots> [seed]` | | Start a game. 1–7 humans, 0–7 bots, 2–8 seats total (defaults `1 2 0`). `seed` 0 or omitted = seeded from the clock, i.e. not reproducible. |
+| `status` | | Round number, phase, cards left in the deck, and for every seat: index, name, total score, round status and the cards held. Also shows a pending action and the winner. |
+| `hit` | `h` | Current player draws one card and their turn ends (a bust included); prints the card and whether it busted, was saved by a Parachute, triggered Overdraw, or opened a pending action. On an exhausted deck nothing is drawn and the turn just passes. |
+| `stay` | `s` | Current player banks the round and sits out. |
+| `action <n\|name>` | | Play the pending Anchor/Squall on another active player, by seat index (`status` prints them) or exact name. Without an argument the bot heuristic picks the highest projected score. |
+| `drop` | | Discard the pending action instead of playing it. |
+| `next` | | Start the next round (only valid at round end). |
+| `auto` | | Hand the table to the bots: bot seats play themselves until a human seat is up or the round ends (then `next` resumes). |
+| `autoall` | | Bot-play everything, your seats included, rounds advancing automatically, until a winner. |
+| `sim <games> <bots> [seed]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. |
+| `log [n]` | | Print the last `n` engine log lines (default 15, the engine keeps the last 500). |
+| `help` | | The command list. |
+| `quit` | `q`, `exit` | Leave the session. |
+
+Every turn prompt also prints the acting player's projected score and bust
+probability, so an agent can decide without re-implementing the math.
+
+### Example agent session
+
+```bash
+$ ./overdraw cmd new 1 2 42 status hit stay    # or: cmd "new 1 2 42" "status" "hit" "stay"
+Game started: Human 1, Bot 1, Bot 2
+  -> Human 1's turn (total 0, round 10, bust risk 9%)
+--- Round 1 | phase: TURN | deck: 91 left ---
+>> [0] Human 1   total=0    in play    round=[10]
+   [1] Bot 1     total=0    in play    round=[10]
+   [2] Bot 2     total=0    in play    round=[6]
+Human 1 drew 5
+  -> Bot 1's turn (total 0, round 10, bust risk 9%)
+Bot 1 banks 10.
+  -> Bot 2's turn (total 0, round 6, bust risk 6%)
+
+$ ./overdraw cmd sim 50 3 7        # or: 50 bot-only games on a fixed seed
+sim: 50 games (50 completed), 3 bots — avg 8.6 rounds, avg 173 pts/player
+  Bot 1: 23 wins
+  Bot 2: 12 wins
+  Bot 3: 15 wins
+```
+
+The numbers are illustrative (they depend on the deal); the *shape* is the
+contract. Every state-changing command prints one outcome line plus a `->` turn
+prompt naming the next actor, its projected round score and its bust
+probability, and `status` always lists every seat with `>>` marking the actor —
+enough for an agent to play without re-implementing the rules.
+---
+
+## Testing
+
+```bash
+tools/check.sh
+```
+
+That is the whole gate (no Python here, so no ruff/mypy/pytest): it imports the
+project, parse-checks every `.gd` file with `--check-only`, and runs the GUT
+suite. Non-zero exit on any failure. Use `GODOT=/path/to/godot tools/check.sh`
+when the binary is not on `PATH`.
+
+Tests run under [GUT](https://github.com/bitwes/Gut) 9.4.0, vendored in
+`addons/gut/` (no submodule — 9.4.0 is the release that still loads on Godot
+4.3). GUT only picks up files named `test_*.gd` under `res://tests`. To run it
+directly:
+
+```bash
+godot --headless --editor --quit --path .      # once, to build the class_name cache
+godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
+  -gdir=res://tests -ginclude_subdirs -gexit
+```
+
+---
+
+## Project layout
+
+```
+overdraw/
+├── overdraw                # bash wrapper: launches the headless CLI
+├── project.godot           # Godot 4.3 project (main scene: scenes/main.tscn)
+├── tools/check.sh          # quality gate: import + parse check + GUT
+├── addons/gut/             # GUT 9.4.0, vendored
+├── scenes/main.tscn        # one Control node; the UI is built in code
+├── scripts/
+│   ├── core/               # pure rules engine — no nodes, no signals, no I/O
+│   │   ├── card.gd         # card data + deck constants (Card)
+│   │   ├── deck.gd         # 94-card deck, shuffle/draw (Deck)
+│   │   ├── player.gd       # per-player round + total state and scoring (PlayerState)
+│   │   ├── game_state.gd   # the state machine: phases, turns, rounds (GameState)
+│   │   └── bot.gd          # expected-value push-your-luck AI (Bot)
+│   ├── cli/cli.gd          # headless CLI frontend (SceneTree script)
+│   └── ui/main.gd          # Godot frontend (menu + table, built in code)
+└── tests/                  # GUT test scripts (extend GutTest)
+```
+
+---
+
+## Development notes
+
+- **Keep the engine pure.** Everything in `scripts/core/` extends `RefCounted`,
+  touches no `Node`, no signals, no files and no `print`, and is deterministic
+  given the seed passed to `GameState.start_game(names, seed)`. The CLI, the UI
+  and the tests only ever *drive and read* `GameState` — that is what makes the
+  game scriptable, and it is what makes the tests headless.
+- Add a rule change by editing `scripts/core`, then extend the CLI output and the
+  tests; the UI reads the same state and needs no parallel implementation.
+- `class_name` globals (`Card`, `Deck`, `PlayerState`, `GameState`, `Bot`) only
+  resolve after the project has been imported once
+  (`godot --headless --editor --quit --path .`). A fresh clone must do that
+  before the CLI or tests will run.
+- The renderer is `gl_compatibility` and the window uses `canvas_items` stretch,
+  so it runs on old GPUs and in CI without a display server.
+
+---
+
+## IP notice
+
+Overdraw is an original game: its name, card names, wording and placeholder art
+are original work. It is not affiliated with, endorsed by, or sponsored by any
+publisher of any similar game, and it borrows no content from any commercial
+product. It is inspired by the push-your-luck card-game genre in general.
+
+## License
+
+[MIT](LICENSE) © 2026 Jonas Heinicke
