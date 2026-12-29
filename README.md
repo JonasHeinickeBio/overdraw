@@ -96,6 +96,14 @@ to play" repeats the rules in-game. Local hotseat (pass-and-play) for 2-4
 players: the table shows only the hand of the player whose turn it is and asks
 for a READY press every time the device changes hands.
 
+### Prebuilt builds
+
+[Releases](https://github.com/JonasHeinickeBio/overdraw/releases) carries two
+prebuilt builds: the Linux x86_64 binary, and `overdraw-web-<tag>.zip` — the same
+game compiled to WebAssembly. Unzip that one, serve the folder
+(`python3 -m http.server`) and open `index.html`. [docs/BUILD.md](docs/BUILD.md)
+covers how both are made, how to verify them, and what is not wired up yet.
+
 ### CLI (headless)
 
 The `./overdraw` wrapper is the same game without a window:
