@@ -35,6 +35,7 @@ commands:
                                until the game is over
   sim <games> <bots> [seed]    run N bot-only games, report results
   log [n]                      show last n log lines (default 15)
+  json [on|off]                also print a machine-readable JSON line per command
   help                         this text
   quit | q | exit              leave
 """
@@ -43,14 +44,14 @@ commands:
 ## ends and the next begins when the arguments were not quoted.
 const COMMAND_WORDS := [
 	"new", "status", "hit", "h", "stay", "s", "action", "drop", "next",
-	"auto", "autoall", "sim", "log", "help", "quit", "q", "exit",
+	"auto", "autoall", "sim", "log", "json", "help", "quit", "q", "exit",
 ]
 
 ## Argument slots each command has after its own word (a command that takes no
 ## argument is left out).  The one-shot splitter fills these before it lets the
 ## next command word start a new command, which is why `action drop` is one
 ## command — `drop` is the target — and not `action` followed by `drop`.
-const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1}
+const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1, "json": 1}
 
 ## Commands whose arguments are all integers.  A command word is never an
 ## integer, so for these a command word always begins the next command:
@@ -58,12 +59,22 @@ const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1}
 ## argument is a seat name, and a name can be any word, `drop` included.
 const NUMERIC_ARGS := ["new", "sim", "log"]
 
+## Commands that read or change the current game, so they print a JSON line when
+## `json` mode is on.  `help`, `json`, `sim` and the quit words are meta or run
+## their own games and stay human-prose only.
+const JSON_COMMANDS := [
+	"new", "status", "hit", "h", "stay", "s", "action", "drop", "next",
+	"auto", "autoall", "log",
+]
+
 ## Where to find the commands when stdin is a regular file (see _read_stdin).
 const STDIN_PATH := "/dev/stdin"
 ## Helper used to drain stdin when it is a pipe instead of a file.
 const CAT_PATH := "/bin/cat"
 
 var state: GameState = null
+var json_mode := false  ## when true, game commands also print one JSON line (see CliReport)
+var _cmd_error := ""  ## error text for the command being handled ("" = no error)
 
 
 func _initialize() -> void:
@@ -117,11 +128,14 @@ func _handle(line: String) -> bool:
 	## Returns false to quit the session.
 	var parts := line.split(" ", false)
 	var cmd := parts[0].to_lower()
+	_cmd_error = ""
 	match cmd:
 		"quit", "q", "exit":
 			return false
 		"help":
 			print(HELP)
+		"json":
+			_cmd_json(parts)
 		"new":
 			_cmd_new(parts)
 		"status":
@@ -146,6 +160,8 @@ func _handle(line: String) -> bool:
 			_cmd_log(parts)
 		_:
 			print("unknown command '%s' — type 'help'" % cmd)
+	if json_mode and JSON_COMMANDS.has(cmd):
+		_emit_json(line)
 	return true
 
 
@@ -156,7 +172,7 @@ func _cmd_new(parts: Array) -> void:
 	var bots := _int_arg(parts, 2, 2)
 	var seed_val := _int_arg(parts, 3, 0)
 	if humans < 1 or humans + bots < 2 or humans + bots > 8:
-		print("usage: new <humans 1-7> <bots 0-7> [seed]  (2-8 players total)")
+		_fail("usage: new <humans 1-7> <bots 0-7> [seed]  (2-8 players total)")
 		return
 	var names: Array[String] = []
 	for i in range(humans):
@@ -171,7 +187,7 @@ func _cmd_new(parts: Array) -> void:
 
 func _cmd_status() -> void:
 	if state == null:
-		print("no game — use 'new 1 2' first")
+		_fail("no game — use 'new 1 2' first")
 		return
 	print("--- Round %d | phase: %s | deck: %d left ---" % [
 		state.round_number, _phase_name(), state.deck.size()])
@@ -232,7 +248,7 @@ func _cmd_stay() -> void:
 
 func _cmd_action(parts: Array) -> void:
 	if state == null or state.phase != GameState.Phase.ACTION_PENDING:
-		print("no pending action")
+		_fail("no pending action")
 		return
 	var target := -1
 	var auto_selected := false
@@ -251,7 +267,7 @@ func _cmd_action(parts: Array) -> void:
 	if target >= 0 and target < state.players.size():
 		t = state.players[target]
 	if t == null or target == state.current or not state.is_player_in_turn(t):
-		print("bad target — players still in play: %s" % _active_indices())
+		_fail("bad target — players still in play: %s" % _active_indices())
 		return
 	# Only announce the auto-picked target once the action really gets played.
 	if auto_selected:
@@ -276,7 +292,7 @@ func _cmd_action(parts: Array) -> void:
 
 func _cmd_drop() -> void:
 	if state == null or state.phase != GameState.Phase.ACTION_PENDING:
-		print("no pending action")
+		_fail("no pending action")
 		return
 	state.discard_action()
 	print("Action dropped.")
@@ -285,10 +301,10 @@ func _cmd_drop() -> void:
 
 func _cmd_next() -> void:
 	if state == null:
-		print("no game")
+		_fail("no game")
 		return
 	if state.phase != GameState.Phase.ROUND_END:
-		print("round is not over (phase: %s)" % _phase_name())
+		_fail("round is not over (phase: %s)" % _phase_name())
 		return
 	state.next_round()
 	print("--- Round %d begins ---" % state.round_number)
@@ -297,7 +313,7 @@ func _cmd_next() -> void:
 
 func _cmd_auto(do_all: bool) -> void:
 	if state == null:
-		print("no game")
+		_fail("no game")
 		return
 	var guard := 0
 	while guard < 1000:
@@ -370,6 +386,12 @@ func _cmd_sim(parts: Array) -> void:
 	if games < 1 or games > 10000 or bots < 2 or bots > 8:
 		print("usage: sim <games 1-10000> <bots 2-8> [seed]")
 		return
+	# Seed every game off a single base so the N games in one run are all
+	# different.  Passing `0` straight to start_game (the old behaviour) made the
+	# engine reseed from the wall clock once per game, so all games started inside
+	# the same second shared one seed and produced identical results (e.g. 20-0-0).
+	# A non-zero `seed` stays reproducible; `0` stays non-deterministic per run.
+	var base: int = seed_val if seed_val != 0 else Time.get_unix_time_from_system()
 	var wins := {}
 	var completed := 0  ## games that actually reached GAME_OVER
 	var rounds_total := 0
@@ -379,7 +401,7 @@ func _cmd_sim(parts: Array) -> void:
 		for i in range(bots):
 			names.append("Bot %d" % (i + 1))  # same 1-based names as `new`
 		var s := GameState.new()
-		s.start_game(names, seed_val + g if seed_val != 0 else 0)
+		s.start_game(names, base + g)
 		var guard := 0
 		while s.phase != GameState.Phase.GAME_OVER and guard < 100000:
 			guard += 1
@@ -421,12 +443,29 @@ func _cmd_sim(parts: Array) -> void:
 
 func _cmd_log(parts: Array) -> void:
 	if state == null:
-		print("no game")
+		_fail("no game")
 		return
 	var n := _int_arg(parts, 1, 15)
 	var start := maxi(0, state.log.size() - n)
 	for i in range(start, state.log.size()):
 		print("  ", state.log[i])
+
+
+func _cmd_json(parts: Array) -> void:
+	## Toggles or sets machine-readable JSON mode.  Bare `json` flips it, so
+	## `json on` / `json off` are explicit and repeatable.
+	if parts.size() > 1:
+		match parts[1].to_lower():
+			"on":
+				json_mode = true
+			"off":
+				json_mode = false
+			_:
+				print("usage: json [on|off]")
+				return
+	else:
+		json_mode = not json_mode
+	print("JSON output: %s" % ("on" if json_mode else "off"))
 
 
 # ---------------------------------------------------------------- helpers
@@ -487,10 +526,10 @@ static func _is_argument(word: String, slots: int, numeric: bool) -> bool:
 
 func _require_turn() -> bool:
 	if state == null:
-		print("no game — use 'new 1 2' first")
+		_fail("no game — use 'new 1 2' first")
 		return false
 	if state.phase != GameState.Phase.TURN:
-		print("not your turn to draw (phase: %s)" % _phase_name())
+		_fail("not your turn to draw (phase: %s)" % _phase_name())
 		return false
 	return true
 
@@ -530,3 +569,24 @@ func _int_arg(parts: Array, idx: int, fallback: int) -> int:
 	if parts.size() > idx and parts[idx].is_valid_int():
 		return parts[idx].to_int()
 	return fallback
+
+
+func _fail(msg: String) -> void:
+	## Report a command error.  Prints the same prose as before and records the
+	## message so the JSON line for this command reports ok=false + error.
+	_cmd_error = msg
+	print(msg)
+
+
+func _emit_json(line: String) -> void:
+	## One machine-readable line for `line`, printed after its human output.  It is
+	## the last line the command produces, so an agent reads the tail of stdout.
+	## `state` is null when no game has started (e.g. the command that just failed).
+	var obj := {
+		"cmd": line,
+		"ok": _cmd_error == "",
+		"error": null if _cmd_error == "" else _cmd_error,
+		"state": CliReport.snapshot(state) if state != null else null,
+	}
+	print(JSON.stringify(obj))
+
