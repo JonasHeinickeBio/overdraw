@@ -64,6 +64,20 @@ contributes the flat 15 shown above, once per round.
 
 ---
 
+## Screenshots
+
+Real frames captured from the running game (see
+[`scripts/tools/capture_shots.gd`](scripts/tools/capture_shots.gd)).
+
+| | |
+|:--:|:--:|
+| ![Main menu](docs/images/01-main-menu.png) | ![Round in progress](docs/images/02-round-table.png) |
+| **Main menu** — pick seats, fill them with bots, set a seed, press START. | **Mid-round table** — rivals' rows, the score line, bust risk and your chips. |
+| ![Action prompt](docs/images/03-action-prompt.png) | ![Win banner](docs/images/04-win-banner.png) |
+| **Action prompt** — a drawn Anchor waiting for the player to pick a target. | **Game over** — the win banner over the final scoreboard. |
+
+---
+
 ## How to run
 
 You need [Godot 4.3+](https://godotengine.org/download) (standard build, GDScript
