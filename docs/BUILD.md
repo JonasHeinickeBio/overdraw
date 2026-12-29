@@ -94,23 +94,17 @@ and the status overlay disappears, which is what `engine.startGame()` resolving
 looks like — i.e. the wasm instantiated, the `.pck` loaded and the main loop ran.
 
 **Known gap:** the exported page boots and draws the menu but does not react to
-mouse clicks — tracked in [#20](https://github.com/JonasHeinickeBio/overdraw/issues/20).
-It is not the web build; the bug is in `scripts/ui/main.gd`, which this pipeline
-only packages. `_build_table()` ends with `table = margin`, so `_ready()`'s
-`table.visible = false` hides the inner `MarginContainer` and leaves the **outer**
-full-screen `VBoxContainer` (root child index 2, so it is picked above the menu)
-visible. `Viewport::_gui_find_control_at_pos` returns the first control that is
-visible, contains the point and is not `MOUSE_FILTER_IGNORE`. A `Container`
-defaults to `MOUSE_FILTER_PASS` ("all containers should let mouse events pass by
-default" — but PASS still counts as the hit control; only IGNORE is skipped), so
-that full-rect container wins every pick and no menu control ever sees an event.
-Measured in the browser: a click
-inside START's own rect leaves the hover empty and the canvas unchanged; adding
-one line — `(table.get_parent() as Control).mouse_filter = MOUSE_FILTER_IGNORE`
-in `_ready()` — makes START, HIT and STAY work through real mouse events. The
-proper fix is structural and belongs to `ui-table-layout`: stop reparenting
-`table` to the margin so that hiding it hides the whole table screen, which also
-repairs the table's layout (the same line is why the five rows render in one band
-at the top of the window). The desktop window builds this same tree, so it is
-affected the same way; a headless run cannot show that, because the dummy window
-is 64x64 and events outside it are dropped before picking.
+mouse clicks — tracked in [#20](https://github.com/JonasHeinickeBio/overdraw/issues/20),
+which carries the current node path and the fix. It is not the export pipeline:
+some full-screen container that `_ready()` leaves visible sits above `menu` in
+the root's child order, and `Viewport::_gui_find_control_at_pos` returns the
+first control that is visible, contains the point and is not
+`MOUSE_FILTER_IGNORE` — a `Container` defaults to `MOUSE_FILTER_PASS`, which
+still counts as the hit ("all containers should let mouse events pass by
+default", `Container::Container()`). So that container wins every pick and no
+menu control ever sees an event. Measured in the browser: clicking the centre of
+START's own rect leaves the canvas unchanged; making the offending container
+`MOUSE_FILTER_IGNORE` (or hiding it) makes START, HIT and STAY work through real
+mouse events. Because the picking code is shared, the windowed desktop build
+behaves the same way — a headless run cannot show that, since the dummy window is
+64x64 and events outside it are dropped before picking.
