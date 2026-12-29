@@ -403,7 +403,7 @@ jobs:
           cat "$RUNNER_TEMP/web-boot-report.txt"
           echo "--- marker gate (each grep prints the line it matched) ---"
           report="$RUNNER_TEMP/web-boot-report.txt"
-          grep -e "Godot Engine v${GODOT_VERSION}\." "$report" \
+          grep -e "Godot Engine v9.9." "$report" \
             || { echo "FAIL: engine banner never printed — the wasm did not run"; exit 1; }
           grep -e "Compatibility - Using Device" "$report" \
             || { echo "FAIL: Compatibility renderer never named a GL device — no WebGL context"; exit 1; }
