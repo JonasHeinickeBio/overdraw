@@ -10,6 +10,10 @@ extends SceneTree
 ## each command's arity, so `cmd "new 1 2 42" "status"` and `cmd new 1 2 42
 ## status` both work and an argument may itself be a command word (`action drop`).
 ##
+## Command lines (both modes) are split quote-aware: a double-quoted span is one
+## argument with the quotes removed, so a seat name containing a space is
+## reachable — `action "Bot 2"`.  Unquoted, a name stays a single word.
+##
 ## Runs the exact same pure rules engine (scripts/core) as the Godot UI,
 ## so anything an agent does here is verified game logic.
 
@@ -26,7 +30,8 @@ commands:
   status                       show full game state
   hit | h                      draw a card for the current player
   stay | s                     bank the current player's score
-  action <n|name>              play pending Anchor/Squall on a player
+  action <n|name>              play pending Anchor/Squall on a player; quote a
+                               name that has a space in it: action "Bot 2"
   drop                         discard the pending action
   next                         start the next round (after ROUND_END)
   auto                         bot-play the seats until a human's turn (or the
@@ -58,6 +63,13 @@ const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1, "json": 1}
 ## `sim 3 hit` is `sim 3` and then `hit`.  `action` is absent on purpose: its
 ## argument is a seat name, and a name can be any word, `drop` included.
 const NUMERIC_ARGS := ["new", "sim", "log"]
+
+## Commands whose argument has to be one of a fixed set of words.  Without this
+## `json` has one free-form slot and eats whatever follows it, so
+## `cmd json status` would be a single `json status` command (which is not a
+## setting) rather than the bare toggle followed by `status`.  Only `on`/`off`
+## continue a `json` command.
+const ARG_WORDS := {"json": ["on", "off"]}
 
 ## Commands that read or change the current game, so they print a JSON line when
 ## `json` mode is on.  `help`, `json`, `sim` and the quit words are meta or run
@@ -126,7 +138,7 @@ func _read_stdin() -> PackedStringArray:
 
 func _handle(line: String) -> bool:
 	## Returns false to quit the session.
-	var parts := line.split(" ", false)
+	var parts := split_words(line)
 	var cmd := parts[0].to_lower()
 	_cmd_error = ""
 	match cmd:
@@ -256,6 +268,8 @@ func _cmd_action(parts: Array) -> void:
 		if parts[1].is_valid_int():
 			target = parts[1].to_int()
 		else:
+			# `parts` came from split_words, so a quoted name (`"Bot 2"`) arrives
+			# as one part and can match a seat name that contains a space.
 			for i in range(state.players.size()):
 				if state.players[i].name.to_lower() == parts[1].to_lower():
 					target = i
@@ -471,56 +485,106 @@ func _cmd_json(parts: Array) -> void:
 # ---------------------------------------------------------------- helpers
 
 
+static func split_words(line: String) -> PackedStringArray:
+	## Split a command line into words: spaces separate them (runs of them count
+	## as one, exactly as the plain split this replaced did), except that a
+	## double-quoted span is one word with the quotes dropped — which is how a
+	## seat name containing a space reaches a command (`action "Bot 2"`).
+	## An unbalanced quote just runs to the end of the line.
+	var words := PackedStringArray()
+	var word := ""
+	var quoted := false
+	var started := false
+	for i in line.length():
+		var ch: String = line[i]
+		if ch == '"':
+			quoted = not quoted
+			started = true  # `""` is an empty argument, but an argument
+		elif ch == " " and not quoted:
+			if started:
+				words.append(word)
+			word = ""
+			started = false
+		else:
+			word += ch
+			started = true
+	if started:
+		words.append(word)
+	return words
+
+
+static func _join_words(words: PackedStringArray) -> String:
+	## `split_words` in reverse: an argument that holds a space, or is empty, goes
+	## back out quoted, so the line `_handle` reads splits into the same words
+	## again.  No argument can hold a quote character (split_words drops them all),
+	## so wrapping in `"` is always safe here.
+	var out := PackedStringArray()
+	for word in words:
+		if word == "" or " " in word:
+			out.append('"%s"' % word)
+		else:
+			out.append(word)
+	return " ".join(out)
+
+
 static func command_lines(tokens: PackedStringArray) -> Array[String]:
-	## Groups the one-shot arguments after `cmd` into command lines.  Quoting
-	## carries no meaning here, the words do, so all three of these start a game
-	## and then show it —
+	## Groups the one-shot arguments after `cmd` into command lines.  Where a
+	## command ends is decided by the words, not by the shell's quoting, so all
+	## three of these start a game and then show it —
 	##   ./overdraw cmd "new 1 2 42" "status"
 	##   ./overdraw cmd "new 1 2 42 status"
 	##   ./overdraw cmd new 1 2 42 status
-	## The words are flattened, then each command takes the following words as
-	## its arguments up to its arity (see ARG_MAX): a word starts a new command
-	## only once the current one is complete, so an argument that happens to be
-	## a command word survives.  An unknown command swallows the words up to the
-	## next command word, so `_handle` reports it exactly once.
+	## The words are flattened (a double-quoted span inside one is still a single
+	## word), then each command takes the following words as its arguments up to
+	## its arity (see ARG_MAX): a word starts a new command only once the current
+	## one is complete, so an argument that happens to be a command word survives
+	## (`action drop`).  An unknown command swallows the words up to the next
+	## command word, so `_handle` reports it exactly once.
 	var words := PackedStringArray()
 	for token in tokens:
-		words.append_array(token.split(" ", false))
+		words.append_array(split_words(token))
 	var lines: Array[String] = []
 	var current := PackedStringArray()
 	var slots := 0  ## argument slots left for the command in `current`
-	var numeric := false  ## ... and whether each of them has to be an integer
+	var numeric := false  ## ... whether each of them has to be an integer, ...
+	var picks: Array = []  ## ... or one of a fixed set of words (see ARG_WORDS)
 	for word in words:
-		if current.is_empty() or not _is_argument(word, slots, numeric):
+		if current.is_empty() or not _is_argument(word, slots, numeric, picks):
 			if not current.is_empty():
-				lines.append(" ".join(current))
+				lines.append(_join_words(current))
 			current = PackedStringArray([word])
 			var lower := word.to_lower()
 			if COMMAND_WORDS.has(lower):
 				slots = int(ARG_MAX.get(lower, 0))
 				numeric = NUMERIC_ARGS.has(lower)
+				picks = ARG_WORDS.get(lower, [])
 			else:
 				slots = -1  # unknown command: take its words as they come
 				numeric = false
+				picks = []
 			continue
 		current.append(word)
 		if slots > 0:
 			slots -= 1
 	if not current.is_empty():
-		lines.append(" ".join(current))
+		lines.append(_join_words(current))
 	return lines
 
 
-static func _is_argument(word: String, slots: int, numeric: bool) -> bool:
+static func _is_argument(word: String, slots: int, numeric: bool,
+		picks: Array) -> bool:
 	## Whether `word` continues the command being assembled instead of starting
 	## a new one.  `slots` < 0 marks an unknown command, which takes anything up
-	## to the next command word; `slots` == 0 means the command is complete.
+	## to the next command word; `slots` == 0 means the command is complete;
+	## `numeric` and `picks` narrow what an open slot accepts.
 	if slots < 0:
 		return not COMMAND_WORDS.has(word.to_lower())
 	if slots == 0:
 		return false
 	if numeric:
 		return word.is_valid_int()
+	if not picks.is_empty():
+		return picks.has(word.to_lower())
 	return true
 
 

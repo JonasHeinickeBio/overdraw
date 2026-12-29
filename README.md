@@ -100,9 +100,16 @@ trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
 > `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
 > The words after it are grouped by each command's arguments — `action` takes a
 > target (so `action drop` is one command), the number-taking commands accept
-> only numbers — so quoting an argument never changes what it means. Each `cmd`
-> invocation is its own process, so a game never carries over between them; use
-> the piped stdin form for a multi-command session.
+> only numbers, `json` only `on`/`off` (so a bare `json` never swallows the
+> command after it). Each `cmd` invocation is its own process, so a game never
+> carries over between them; use the piped stdin form for a multi-command
+> session.
+>
+> Inside a command line, `"quotes"` group the words between them into a single
+> argument, which is how you reach a seat whose name contains a space:
+> `action "Bot 2"`.  Unquoted a name is one word, so `action Bot 2` looks for a
+> seat called `Bot` and fails.  In `cmd` mode that means nesting the quotes
+> inside one argument, as in `cmd 'action "Bot 2"'`.
 
 ### CLI command reference
 
@@ -112,7 +119,7 @@ trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
 | `status` | | Round number, phase, cards left in the deck, and for every seat: index, name, total score, round status and the cards held. Also shows a pending action and the winner. |
 | `hit` | `h` | Current player draws one card and their turn ends (a bust included); prints the card and whether it busted, was saved by a Parachute, triggered Overdraw, or opened a pending action. On an exhausted deck nothing is drawn and the turn just passes. |
 | `stay` | `s` | Current player banks the round and sits out. |
-| `action <n\|name>` | | Play the pending Anchor/Squall on another active player, by seat index (`status` prints them) or exact name. Without an argument the bot heuristic picks the highest projected score. |
+| `action <n\|name>` | | Play the pending Anchor/Squall on another active player, by seat index (`status` prints them) or exact name — quote a name that contains a space: `action "Bot 2"`. Without an argument the bot heuristic picks the highest projected score. |
 | `drop` | | Discard the pending action instead of playing it. |
 | `next` | | Start the next round (only valid at round end). |
 | `auto` | | Hand the table to the bots: bot seats play themselves until a human seat is up or the round ends (then `next` resumes). |

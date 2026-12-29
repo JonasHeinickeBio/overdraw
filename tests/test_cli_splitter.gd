@@ -5,14 +5,28 @@ extends GutTest
 ## real grouping without starting a session: it takes the words the shell handed
 ## us after `cmd` and returns the command lines `_handle` will be fed.
 ##
-## The rule under test: quoting carries no meaning, the words do.  Each command
-## takes as many following words as its arity allows (ARG_MAX), and a command
-## word only starts a new command once the current one is complete.  So
-## `action drop` stays one command (`drop` is the target name) while `log help`
-## is two (`log` takes numbers only).
+## The rule under test: where one command ends is decided by the words, not by
+## what the shell did to them.  Each command takes as many following words as its
+## arity allows (ARG_MAX, narrowed by NUMERIC_ARGS and ARG_WORDS), and a command
+## word only starts a new command once the current one is complete.  So `action
+## drop` stays one command (`drop` is the target name) while `log help` is two
+## (`log` takes numbers only) and a bare `json` never eats the next command.
+##
+## The other half is `split_words`, which turns a command line into the words
+## `_handle` dispatches on: a double-quoted span is one word with the quotes
+## dropped, which is how a seat name containing a space (`Bot 2`) gets through.
 
 
 const Cli := preload("res://scripts/cli/cli.gd")
+
+## Command lines as a person or agent would type them, used below to check that
+## the two steps of the one-shot path (flatten + group, then split again) hand
+## `_handle` exactly the words it would get from the same line typed in the REPL.
+const HUMAN_LINES := [
+	"new 1 2 42", "status", "hit", "action 0", "action drop", "drop", "next",
+	"auto", "autoall", "sim 3 2 5", "log 5", "json", "json on", "help", "quit",
+	"5", "dance now", 'action "Bot 2"', 'new "1" 2 42', "action Bot", 'action ""',
+]
 
 
 # ---------------------------------------------------------------- helpers
@@ -23,11 +37,18 @@ func _split(args: Array) -> Array[String]:
 	return Cli.command_lines(PackedStringArray(args))
 
 
+func _parts(line: String) -> PackedStringArray:
+	## The words `_handle` dispatches on.
+	return Cli.split_words(line)
+
+
 func _words(args: Array) -> PackedStringArray:
-	## Every word in `args`, flattened the way the shell would hand them over.
+	## Every argument in `args`, flattened the way the CLI flattens the shell's
+	## arguments: quoted spans stay one word, so the round trip below compares
+	## arguments rather than space-separated tokens.
 	var out := PackedStringArray()
 	for arg in args:
-		out.append_array(String(arg).split(" ", false))
+		out.append_array(Cli.split_words(String(arg)))
 	return out
 
 
@@ -124,7 +145,77 @@ func test_words_beyond_the_arity_start_a_new_line() -> void:
 		"the extra number is not silently folded into `new`")
 
 
+# ---------------------------------------------------------------- quoted arguments
+
+func test_a_quoted_span_is_one_word() -> void:
+	## The whole point of `split_words`: a seat name with a space in it arrives as
+	## a single argument, quotes removed, which is what `_cmd_action` compares
+	## against `state.players[i].name`.
+	assert_eq(_parts('action "Bot 2"'), PackedStringArray(["action", "Bot 2"]))
+	assert_eq(_parts('new "1" 2 42'), PackedStringArray(["new", "1", "2", "42"]))
+	assert_eq(_parts('"Bot 2"'), PackedStringArray(["Bot 2"]))
+	assert_eq(_parts('action   "Bot  2"'), PackedStringArray(["action", "Bot  2"]),
+		"runs of spaces separate words; spaces inside quotes do not")
+
+
+func test_unquoted_words_split_exactly_as_before() -> void:
+	## Regression guard for every form that worked before quoting existed: with no
+	## quotes in the line, `split_words` is the plain whitespace split.
+	for line in HUMAN_LINES:
+		if '"' in line:
+			continue
+		assert_eq(_parts(line), PackedStringArray(line.split(" ", false)),
+			"'%s' splits as it always did" % line)
+
+
+func test_an_unbalanced_quote_runs_to_the_end_of_the_line() -> void:
+	## Nobody wants a crash or a dropped argument from a forgotten closing quote:
+	## the span simply ends at the end of the line.
+	assert_eq(_parts('action "Bot 2'), PackedStringArray(["action", "Bot 2"]))
+
+
+func test_the_arity_splitter_hands_a_quoted_name_to_one_command() -> void:
+	## One-shot mode: a quoted span inside an argument is one word, so it fills
+	## `action`'s single slot and the line `_handle` gets still splits into the
+	## name as one argument.  A word that contains a space goes back out quoted.
+	assert_eq(_split(['action "Bot 2"']), ['action "Bot 2"'])
+	assert_eq(_parts('action "Bot 2"'), PackedStringArray(["action", "Bot 2"]))
+	assert_eq(_split(['action "Bot 2"', "status"]), ['action "Bot 2"', "status"],
+		"the next command still starts on its own line")
+	assert_eq(_split(['hit', 'action "Bot 2"']), ["hit", 'action "Bot 2"'])
+	assert_eq(_split(["action", "Bot", "2"]), ["action Bot", "2"],
+		"unquoted, a name stays one word: the extra word is its own line")
+
+
+# ---------------------------------------------------------------- json arguments
+
+func test_json_only_eats_on_or_off() -> void:
+	## The footgun: `json` has one argument slot, and anything in that slot used to
+	## be swallowed, so `cmd new 1 2 7 json status` ran `json status` — a usage
+	## error, and no status.  Only the two setting words continue the command.
+	assert_eq(_split(["json", "on", "status"]), ["json on", "status"])
+	assert_eq(_split(["json", "off", "hit"]), ["json off", "hit"])
+	assert_eq(_split(["json", "ON"]), ["json ON"], "the words are matched case-insensitively")
+	assert_eq(_split(["json", "status"]), ["json", "status"],
+		"a bare toggle leaves the next command alone")
+	assert_eq(_split(["json", "hit"]), ["json", "hit"],
+		"even when the next word could be a game command")
+	assert_eq(_split(["new", "1", "2", "7", "json", "status", "hit"]),
+		["new 1 2 7", "json", "status", "hit"], "the whole one-shot form")
+
+
 # ---------------------------------------------------------------- invariants
+
+func test_the_two_splitting_steps_agree_on_every_command_line() -> void:
+	## The one-shot path flattens the words and groups them; `_handle` then splits
+	## each line again.  Running both steps over a typed line has to hand out the
+	## same words the REPL would dispatch, quotes included.
+	for line in HUMAN_LINES:
+		var words := PackedStringArray()
+		for out in _split([line]):
+			words.append_array(_parts(out))
+		assert_eq(words, _parts(line), "line '%s'" % line)
+
 
 func test_no_word_is_lost_or_duplicated() -> void:
 	for args in [
@@ -134,6 +225,8 @@ func test_no_word_is_lost_or_duplicated() -> void:
 		["log", "help"],
 		["sim", "3", "hit"],
 		["dance", "now", "quit"],
+		['action "Bot 2"', "status"],
+		["json", "status"],
 		["oops"],
 	]:
 		## Whatever the grouping, the words out are the words in — nothing is
@@ -142,12 +235,15 @@ func test_no_word_is_lost_or_duplicated() -> void:
 
 
 func test_the_arity_table_only_lists_real_commands() -> void:
-	## A typo in ARG_MAX or NUMERIC_ARGS would make a command eat the next one,
-	## so both tables have to stay in step with COMMAND_WORDS.
+	## A typo in ARG_MAX, NUMERIC_ARGS or ARG_WORDS would make a command eat the
+	## next one, so every table has to stay in step with COMMAND_WORDS.
 	for cmd in Cli.ARG_MAX:
 		assert_true(Cli.COMMAND_WORDS.has(cmd), "ARG_MAX lists unknown command '%s'" % cmd)
 	for cmd in Cli.NUMERIC_ARGS:
 		assert_true(Cli.COMMAND_WORDS.has(cmd), "NUMERIC_ARGS lists unknown command '%s'" % cmd)
+	for cmd in Cli.ARG_WORDS:
+		assert_true(Cli.COMMAND_WORDS.has(cmd), "ARG_WORDS lists unknown command '%s'" % cmd)
+		assert_true(Cli.ARG_MAX.has(cmd), "ARG_WORDS constrains a command with no slot")
 
 
 func test_every_command_word_starts_a_line_on_its_own() -> void:
