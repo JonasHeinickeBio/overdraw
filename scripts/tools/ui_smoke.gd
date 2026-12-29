@@ -57,7 +57,12 @@ func _process(_delta: float) -> bool:
 
 func _drive() -> void:
 	var ui = _ui
-	_check(ui.menu.visible and not ui.table.visible, "the menu is what the player first sees")
+	# The layers are toggled at their full-screen roots (`table_root`), never on the
+	# inner content node: a visible full-screen container is a hit for mouse picking
+	# even at its default MOUSE_FILTER_PASS, which is what swallowed every menu click
+	# in the shipped web build (issue #20). `tests/test_ui_picking.gd` clicks for real.
+	_check(ui.menu.visible and not ui.table_root.visible,
+		"the menu is what the player first sees, and it is not covered")
 	_start(ui)
 	_round_with_hit(ui)
 	_round_with_stay(ui)
@@ -79,7 +84,8 @@ func _start(ui) -> void:
 		return
 	_check(state.players.size() == SEATS, "START filled %d seats" % SEATS)
 	_check(state.round_number == 1, "the game starts in round 1")
-	_check(not ui.menu.visible and ui.table.visible, "START swaps the menu out for the table")
+	_check(not ui.menu.visible and ui.table_root.visible and ui.table.is_visible_in_tree(),
+		"START swaps the menu out for the table")
 	_check(state.players[HUMAN].name == "You", "seat 0 is named 'You'")
 	_check(state.players[1].name == "Bot 1" and state.players[2].name == "Bot 2",
 		"bot seats are named 'Bot 1..N' (1-based, same as the CLI)")

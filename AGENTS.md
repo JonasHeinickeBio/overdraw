@@ -242,6 +242,18 @@ Rules of thumb:
   print that case, so keep any new caller null-safe.
 - **Never seed with 0** in tests or in a bug report you want reproduced — 0 means
   "random from the clock".
+- **A visible full-screen container eats every click below it.** Godot's hit-test
+  (`Viewport::_gui_find_control_at_pos`, 4.3) returns the topmost sibling that is
+  visible, contains the point and is *not* `MOUSE_FILTER_IGNORE` — a `Container`'s
+  default `MOUSE_FILTER_PASS` still counts as a hit. So toggling a layer with
+  `set_anchors_and_offsets_preset(PRESET_FULL_RECT)` has to hide that node itself
+  (`table_root`), never only its inner content child (`table`): the parent stays
+  visible, covers the window and, being a root child drawn above the menu, wins
+  every pick. That was issue #20 (menu dead in the shipped Web build). Set
+  `mouse_filter = MOUSE_FILTER_IGNORE` on such a layer as well — it does not
+  disable its own children — and prove any change to it with
+  `tests/test_ui_picking.gd`, which resizes the headless Window to 1280x720 and
+  clicks through `push_input`. Handler-pressing checks cannot see this class of bug.
 - **`sim` derives one seed base, then `base + game`.** Passing `0` straight to
   `start_game` per game made the engine reseed from the wall clock once per game,
   so every game in a sub-second run shared one seed and reported identical results

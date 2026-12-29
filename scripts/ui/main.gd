@@ -27,6 +27,13 @@ const CARD_COLORS := {
 
 var state: GameState = null
 var menu: VBoxContainer
+## The table layer is two nodes and the members name them separately: `table_root`
+## is the full-screen container that is shown and hidden as a layer, `table` is the
+## inner VBox that owns the five rows and is what every rebuild adds children to.
+## Hiding `table` instead of `table_root` left the full-screen parent visible over
+## the menu, and a visible Container is a hit for `Viewport::_gui_find_control_at_pos`
+## even at its default MOUSE_FILTER_PASS — so it swallowed every menu click (#20).
+var table_root: Control
 var table: Control
 var round_label: Label
 var deck_label: Label
@@ -65,7 +72,10 @@ func _ready() -> void:
 	add_child(bg)
 	_build_menu()
 	_build_table()
-	table.visible = false
+	# The layer is hidden as a whole: `table_root`, because `table` is only its
+	# content node and hiding that would leave the full-screen parent on top of the
+	# menu (see the member docs above, and issue #20).
+	table_root.visible = false
 	_build_bot_timer()
 
 
@@ -194,7 +204,7 @@ func _on_start() -> void:
 	# stayed on screen behind the fresh table.
 	message_label.text = ""
 	menu.visible = false
-	table.visible = true
+	table_root.visible = true
 	refresh()
 	_maybe_schedule_bot()
 
@@ -231,7 +241,15 @@ func _build_table() -> void:
 	margin.add_theme_constant_override("margin_right", 16)
 	margin.add_theme_constant_override("margin_top", 12)
 	margin.add_theme_constant_override("margin_bottom", 12)
+	# `table_root` is the full-screen root-child layer, so it must never be a hit
+	# for mouse picking even for the frames in which it is visible and empty:
+	# MOUSE_FILTER_PASS (a Container's default) still counts as a hit for
+	# `Viewport::_gui_find_control_at_pos`, which is what made issue #20 possible.
+	# IGNORE on a container does not disable its children — the hit-test descends
+	# into them first — so the table's own buttons keep working.
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(margin)
+	table_root = margin
 
 	table = VBoxContainer.new()
 	table.add_theme_constant_override("separation", 8)
