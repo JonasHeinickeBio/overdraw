@@ -108,3 +108,58 @@ START's own rect leaves the canvas unchanged; making the offending container
 mouse events. Because the picking code is shared, the windowed desktop build
 behaves the same way — a headless run cannot show that, since the dummy window is
 64x64 and events outside it are dropped before picking.
+
+## Tested Godot versions
+
+Engine-compatibility spike, 2026-12-29, against `main` at `ddbf751`. Each row is a
+fresh `git archive` copy of the project driven by that engine's official linux
+x86_64 editor build: `tools/check.sh` (import → parse-check → GUT → headless boot
+→ headless UI drive) plus the one-shot CLI (`cmd new 0 3 7`, `cmd sim 10 3 7`,
+`json` / `jsonl` spot-checks). Every row below is a **full `tools/check.sh` exit
+0** — the whole gate, not a hand-picked step. Nothing here changes the project:
+`project.godot`, `ci.yml` and `release.yml` still pin 4.3.
+
+| Godot | Import | GUT | Tests | CLI | `check.sh` | Notes |
+|-------|--------|-----|-------|-----|------------|-------|
+| 4.3-stable (CI baseline) | clean, no stderr | 9.4.0 (vendored) | 135/135, 4751 asserts | all modes exit 0 | 5/5 pass | control row; import writes no sidecars |
+| 4.4.1-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | first `.uid` sidecars: 88 new files, 12 tracked `.import` files rewritten |
+| 4.5.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | 21 tracked `.import` files rewritten, now including `icon.svg.import` |
+| 4.6.3-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | GUT 9.4.0 logs one `SCRIPT ERROR` at load (see below); GUT 9.6.1 here is 5/5 with a clean log |
+| 4.7.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; same sidecar churn as 4.6.3; GUT 9.7.1 here is 5/5 with a clean log |
+| 4.8-stable (latest as of 2026-12) | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; GUT 9.7.1 here is 5/5 with a clean log |
+
+No game-code change was needed for any version, and no engine printed a
+deprecation warning for anything in `scripts/`, `scenes/` or `tests/` — up to and
+including 4.8. Game output is engine-independent too: `cmd sim 10 3 7`, its `jsonl`
+export and the `json` snapshots came out byte-identical on all six builds.
+
+Two things to settle when the engine moves, neither of them in the game code.
+
+**GUT moves with the engine, not ahead of it.** Vendored 9.4.0 still passes the
+suite everywhere, but from 4.6 up it logs `SCRIPT ERROR: Trying to assign value of
+type 'Nil' to a variable of type 'bool'` once per run at
+`addons/gut/gut_loader.gd:35`: Godot 4.6 removed the
+`debug/gdscript/warnings/exclude_addons` setting, so `ProjectSettings.get()`
+returns `null` and GUT assigns it to a typed `bool`. The suite survives it, and
+`check.sh` cannot see it because step 3 gates on the exit code and not on stderr —
+worth tightening while this is being sorted out. Pairings verified with the full
+gate on this same tree: 4.5.2 + GUT 9.5.0, 4.6.3 + GUT 9.6.1 and 4.8 + GUT 9.7.1,
+each 5/5 with a clean log. Bumping the addon alone is not an option — a newer GUT
+does not load on an older engine (9.5.0 fails to parse against 4.3 and 4.4.1,
+9.7.1 against 4.3), which is the failure mode `AGENTS.md` already flags.
+
+**`*.uid` sidecars dirty the tree from 4.4 on.** The first import writes one
+`<script>.gd.uid` per `.gd` file (88 of them: scripts, tests and the vendored
+addon) and rewrites tracked `.import` sidecars to add the keys that engine's
+importers gained — 4.4 adds `keep_rounding_remainders` to the 12 GUT font files;
+4.5 and later also add `compress/uastc_level`, `compress/rdo_quality_loss` and
+`process/channel_remap/*` to 21 files, `icon.svg.import` among them. A second
+import changes nothing, so it is a one-time diff per version — but `.gitignore`
+covers only `.godot/`, so on a 4.4+ runner every `tools/check.sh` leaves
+`git status` dirty. Decide in the upgrade PR: commit the sidecars (what Godot
+intends, and it keeps script UIDs stable across machines) or ignore `*.uid` and
+accept that script references stay path-based.
+
+Not covered by this spike: export templates and the release pipeline on 4.4+
+(`release.yml` pins both the editor and the `export_templates.tpz` to 4.3, and the
+web smoke asserts the 4.3 engine banner), and the Windows/macOS editors.
