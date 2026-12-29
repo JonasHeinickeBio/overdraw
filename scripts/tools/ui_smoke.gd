@@ -68,6 +68,7 @@ func _drive() -> void:
 	_round_with_stay(ui)
 	_anchor_on_a_stacked_deck(ui)
 	_squall_then_drop(ui)
+	_sound_cues(ui)
 	_check(ui.state.log.size() > 0, "the engine log grew")
 	_check(ui.last_log_index > 0, "the UI log panel synced with the engine log")
 
@@ -191,6 +192,52 @@ func _squall_then_drop(ui) -> void:
 # Every helper takes the driver's UI node untyped: scripts/ui/main.gd carries no
 # class_name, so there is no type to name, and its handlers are exactly the ones
 # the buttons connect to — calling them by name is the point.
+
+func _sound_cues(ui) -> void:
+	## Optional UI sound. The generator is pure (no device), the switch ships OFF,
+	## and firing a real state transition through the wired UI must run the whole
+	## play path under the headless dummy audio driver without a crash or an engine
+	## error — which is what would otherwise break `tools/check.sh` step 5.
+	var snd = ui.sound
+	_check(snd != null, "the UI built its UiSound")
+	if snd == null:
+		return
+	# (a) each named tone is a real, short, non-silent 44.1 kHz mono stream.
+	for tone in UiSound.stream_names():
+		var s: AudioStreamWAV = snd.stream(tone)
+		_check(s != null, "tone '%s' was generated" % tone)
+		if s == null:
+			continue
+		_check(s.mix_rate == UiSound.RATE and not s.stereo,
+			"tone '%s' is %d Hz mono" % [tone, UiSound.RATE])
+		_check(s.get_length() > 0.0 and s.get_length() < 0.5,
+			"tone '%s' is a short cue (%.3fs)" % [tone, s.get_length()])
+		_check(_peak(s) > 0.0, "tone '%s' is not silent" % tone)
+	# (b) opt-in: the switch and the helper both start muted, so a fresh boot opens
+	# no audio device at all.
+	_check(snd.muted, "sound starts muted")
+	_check(not ui.sound_toggle.button_pressed, "the Sound switch is off by default")
+	# (c) flip the switch (this drives _on_sound_toggled via the toggled signal),
+	# then fire a real transition: HIT draws a card and plays its cue.
+	ui.sound_toggle.button_pressed = true
+	_check(not snd.muted, "the Sound switch unmutes the helper")
+	if not _restart(ui, "the sound smoke"):
+		return
+	ui._on_hit()
+	_check(ui.sound_player.playing, "firing HIT with sound on started the player")
+	ui.sound_player.stop()  # leave the device idle before the driver quits
+
+
+func _peak(s: AudioStreamWAV) -> float:
+	## Loudest sample in a 16-bit PCM stream, as a 0..1 magnitude (non-silent > 0).
+	var d: PackedByteArray = s.data
+	var hi := 0
+	for i in range(0, d.size() - 1, 2):
+		var v := absi(d.decode_s16(i))
+		if v > hi:
+			hi = v
+	return float(hi) / 32767.0
+
 
 func _restart(ui, what: String) -> bool:
 	## Press START for a fresh round-1 game; false when the UI did not take it.

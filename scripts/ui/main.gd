@@ -57,6 +57,13 @@ var humans_option: OptionButton
 var pass_label: Label
 var ready_button: Button
 
+# Sound (optional, muted by default): the generator plus the one node it needs to
+# make noise, and the menu switch that flips it. See scripts/ui/sound.gd.
+var sound: UiSound
+var sound_player: AudioStreamPlayer
+var sound_toggle: CheckBox
+var win_sound_played := false
+
 # Hotseat model: how many of the seats are played on this device (1 = the
 # single-human table the UI shipped with), which seat's hand is on screen, and
 # whether the next human still has to press READY.
@@ -77,6 +84,7 @@ func _ready() -> void:
 	# menu (see the member docs above, and issue #20).
 	table_root.visible = false
 	_build_bot_timer()
+	sound = _build_sound(bg)
 
 
 # ---------------------------------------------------------------- menu
@@ -120,6 +128,9 @@ func _build_menu() -> void:
 
 	opts.add_child(_labeled_row("Seed (0 = random)", _spin(0, 999999, 0)))
 	seed_spin = opts.get_child(opts.get_child_count() - 1).get_child(1)
+
+	opts.add_child(_labeled_row("Sound", _sound_toggle()))
+	sound_toggle = opts.get_child(opts.get_child_count() - 1).get_child(1)
 
 	var start := Button.new()
 	start.text = "START"
@@ -173,6 +184,20 @@ func _labeled_row(text: String, ctrl: Control) -> HBoxContainer:
 	return row
 
 
+## The menu's "Sound" switch. Unchecked by default — sound is opt-in, so a first
+## run (and the headless gate) never opens an audio device.
+func _sound_toggle() -> CheckBox:
+	var c := CheckBox.new()
+	c.button_pressed = false
+	c.toggled.connect(_on_sound_toggled)
+	return c
+
+
+func _on_sound_toggled(on: bool) -> void:
+	if sound != null:
+		sound.muted = not on
+
+
 func _show_rules() -> void:
 	message_label.text = (
 		"Each round: everyone gets 1 card, then takes turns drawing (HIT) or banking (STAY).\n" +
@@ -191,6 +216,7 @@ func _on_start() -> void:
 	humans = clampi(humans, 1, total)
 	shown_seat = -1
 	awaiting_ready = false
+	win_sound_played = false
 	state = GameState.new()
 	state.start_game(seat_names(total, humans), seed_val)
 	# Rewind the log panel with the game: `_sync_log` appends from `last_log_index`,
@@ -385,6 +411,19 @@ func _build_bot_timer() -> void:
 	add_child(bot_timer)
 
 
+## Build the sound helper and the one `AudioStreamPlayer` it plays through. The
+## player is parented under `bg` (the full-screen color rect), NOT under the UI
+## root: `tests/test_ui_picking.gd` pins the root's child set to exactly bg, menu,
+## table layer and bot timer, and an `AudioStreamPlayer` only plays once it is
+## inside the tree — which `bg` already is by the time `_ready` reaches here.
+func _build_sound(host: Node) -> UiSound:
+	sound_player = AudioStreamPlayer.new()
+	host.add_child(sound_player)
+	var s := UiSound.new()
+	s.set_player(sound_player)
+	return s
+
+
 # ---------------------------------------------------------------- card views
 
 func make_card_view(c: Card, small := false) -> PanelContainer:
@@ -436,6 +475,11 @@ func refresh() -> void:
 	if state.phase == GameState.Phase.GAME_OVER:
 		message_label.text = "*** %s WINS with %d! ***" % [
 			state.players[state.winner].name, state.players[state.winner].total_score]
+		# `refresh()` runs on every state change, so latch the fanfare to once a game;
+		# `_on_start` clears the latch for the next one.
+		if not win_sound_played:
+			win_sound_played = true
+			_cue(UiSound.WIN)
 
 
 func _rebuild_opponents() -> void:
@@ -612,6 +656,28 @@ func _sync_log() -> void:
 
 # ---------------------------------------------------------------- input
 
+## Fire a generated tone through the sound helper. `UiSound.play()` itself ignores
+## the cue when muted, when no player is wired or when the name is unknown, so this
+## is safe to call from any transition point without a guard.
+func _cue(tone: String) -> void:
+	if sound != null:
+		sound.play(tone)
+
+
+## Map one `GameState.hit()` result to a tone: a duplicate buzzes, an Overdraw
+## fanfares, any other card is the draw tick. An exhausted deck drew nothing, so
+## it stays silent. Shared by the human's HIT and the bot's draw.
+func _cue_hit(r: Dictionary) -> void:
+	if r["card"] == null:
+		return
+	if r["busted"]:
+		_cue(UiSound.BUST)
+	elif r["overdraw"]:
+		_cue(UiSound.WIN)
+	else:
+		_cue(UiSound.DRAW)
+
+
 func _on_hit() -> void:
 	if state.phase != GameState.Phase.TURN:
 		return
@@ -629,6 +695,7 @@ func _on_hit() -> void:
 		message_label.text = "OVERDRAW! +%d bonus locked in." % Card.OVERDRAW_BONUS
 	else:
 		message_label.text = "Drew %s." % c.display_name()
+	_cue_hit(r)
 	refresh()
 	_maybe_schedule_bot()
 
@@ -639,6 +706,7 @@ func _on_stay() -> void:
 	var p := state.players[state.current]
 	state.stay()
 	message_label.text = "%s banks %d." % [p.name, p.round_score()]
+	_cue(UiSound.BANK)
 	refresh()
 	_maybe_schedule_bot()
 
@@ -742,10 +810,12 @@ func _on_bot_timer() -> void:
 					message_label.text = "%s drew %s%s" % [
 						actor.name, c.display_name(),
 						" — BUST!" if r["busted"] else ("  (OVERDRAW!)" if r["overdraw"] else "")]
+				_cue_hit(r)
 			else:
 				var p := state.players[state.current]
 				state.stay()
 				message_label.text = "%s stays with %d." % [p.name, p.round_score()]
+				_cue(UiSound.BANK)
 		GameState.Phase.ACTION_PENDING:
 			var card: Card = state.pending_action
 			var target := Bot.choose_action_target(state, state.current)
