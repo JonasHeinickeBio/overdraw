@@ -14,17 +14,25 @@ extends SceneTree
 ##   DISPLAY=:99 godot --path . -s res://scripts/tools/capture_shots.gd
 ##
 ## It drives the actual UI (scripts/ui/main.gd) through the same handlers the
-## on-screen buttons call — START, HIT, the Anchor target prompt, and a forced
-## game-over — from a fixed seed, waiting a few frames after each so the layout
-## has settled and been composited, then reading the window texture back to PNG.
-## Output directory: $SHOTS_OUT (default /tmp/opencode/shots/out). On success it
-## prints SHOTS_OK and quits 0; any failure prints SHOTS_FAIL and quits 1.
+## on-screen buttons call — the menu, START, HIT, the Anchor target prompt, a
+## forced game-over and a second START for a two-human hotseat table — from a
+## fixed seed, waiting a few frames after each so the layout has settled and been
+## composited, then reading the window texture back to PNG. Before the first table
+## frame it also asserts the rows are stacked rather than overlapping, so a layout
+## regression in the UI fails the capture instead of shipping a broken screenshot
+## (the headless gate cannot see that: it asserts no pixels).
+## Output directory: $SHOTS_OUT, created if missing (default
+## /tmp/opencode/shots/out). On success it prints SHOTS_OK and quits 0; any
+## failure prints SHOTS_FAIL and quits 1.
 
 const MARKER := "SHOTS_OK"
-const HUMAN := 0            ## seat 0 is the local player, named "You"
+const HUMAN := 0            ## the local seat the shots are driven from: "You",
+                            ## or "Player 1" when the hotseat frame is captured
 const SEATS := 4            ## You + 3 bots: enough rivals to fill the table
 const SEED := 42            ## never 0 (0 means "take the clock")
 const SETTLE := 8           ## frames between a state change and its capture
+const TABLE_ROWS := 5       ## top bar, rivals, centre, hand, buttons (main.gd)
+const SHOTS := 5            ## frames this driver must save to call itself done
 const OPENING := [9, 8, 7, 6]  ## distinct numbers so the human banks chips, not busts
 ## Cards still in the deck after the human's draws, so a mid-round capture reads
 ## like a live game (a "Deck: N" that is not 0, and a bust risk under 100%). The
@@ -44,6 +52,7 @@ func _initialize() -> void:
 	var env := OS.get_environment("SHOTS_OUT")
 	if env != "":
 		_out = env
+	DirAccess.make_dir_recursive_absolute(_out)
 
 
 func _process(_delta: float) -> bool:
@@ -64,6 +73,7 @@ func _process(_delta: float) -> bool:
 			_build_table()
 			_wait = SETTLE
 		1:
+			_check_table_layout()
 			_grow_human()
 			_wait = SETTLE
 		2:
@@ -76,6 +86,10 @@ func _process(_delta: float) -> bool:
 			_wait = SETTLE
 		4:
 			_grab("4_win")
+			_build_hotseat()
+			_wait = SETTLE
+		5:
+			_grab("5_hotseat_ready")
 			_finish()
 	_stage += 1
 	return false
@@ -99,38 +113,39 @@ func _build_table() -> void:
 	# are trying to capture (0.7 s wait would land during a long software GL draw).
 	ui.bot_timer.set_wait_time(100000.0)
 	ui.bot_timer.stop()
-	_fix_table_layout()
 
 
-func _fix_table_layout() -> void:
-	## WORKAROUND — asset capture only, not a rules path.
-	##
-	## scripts/ui/main.gd._build_table() reassigns `table` to a MarginContainer
-	## and then adds every top-level row (top bar, opponents, middle, my-row,
-	## buttons) straight into it. A MarginContainer positions *all* of its
-	## children at the same rect, so at rest those five rows overlap in one
-	## minimum-height box at the top of the window instead of filling it. This is
-	## invisible to the headless gate (`tools/check.sh` asserts no pixels) but it
-	## makes a windowed screenshot unusable.
-	##
-	## The real fix belongs in scripts/ui/main.gd: nest a single VBoxContainer
-	## inside the margin and build the rows into *that*. Until then we perform the
-	## same reparent here — the widgets, their text and the engine state are all
-	## the game's own, only the container arrangement is corrected so the capture
-	## shows the intended full-window layout. Remove this once the UI is fixed.
+func _check_table_layout() -> void:
+	## The pixel-free part of the proof that the table really is laid out: main.gd
+	## stacks its five rows in one VBoxContainer inside the margin, so after a
+	## settle they must sit one below the other and reach down the window. Before
+	## that fix every row shared the margin's rect, which the headless gate cannot
+	## see (it asserts no pixels) and which made the README shots unusable. A row
+	## overlap now fails the capture instead of shipping a broken screenshot.
 	var ui = _ui
-	var margin: Node = ui.table  # main.gd sets `table` to the MarginContainer
-	if margin == null or not (margin is MarginContainer):
-		return
-	# Let the margin itself fill the window (it is a child of the outer VBox).
-	(margin as Control).size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 8)
-	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	for row in margin.get_children():
-		margin.remove_child(row)
-		box.add_child(row)
-	margin.add_child(box)
+	var box: Control = ui.table
+	var rows := 0
+	var bottom := 0.0
+	for child in box.get_children():
+		if not (child is Control):
+			continue
+		var rect: Rect2 = (child as Control).get_global_rect()
+		print("ROW %d x=%.0f..%.0f y=%.0f..%.0f" % [rows, rect.position.x, rect.end.x,
+			rect.position.y, rect.end.y])
+		if rect.size.y <= 1.0:
+			_fail("row %d got no height (%.1f) — the VBox is not laying the rows out"
+				% [rows, rect.size.y])
+		if rows > 0 and rect.position.y < bottom - 1.0:
+			_fail("row %d starts at y=%.1f, above the previous row's bottom y=%.1f"
+				% [rows, rect.position.y, bottom])
+		bottom = rect.end.y
+		rows += 1
+	if rows != TABLE_ROWS:
+		_fail("expected %d table rows, found %d" % [TABLE_ROWS, rows])
+	var margin: Control = box.get_parent() as Control
+	if bottom < margin.size.y * 0.8:
+		_fail("the table ends at y=%.0f of a %.0f tall margin — the rows do not fill"
+			% [bottom, margin.size.y])
 
 
 func _grow_human() -> void:
@@ -196,6 +211,21 @@ func _build_win() -> void:
 	ui.refresh()
 
 
+func _build_hotseat() -> void:
+	## START again with the menu's Humans control on 2, so the table reopens behind
+	## the pass-and-play gate: the "Pass to Player 1 — press READY" banner and the
+	## hidden-hand note are exactly what a player sees while the device changes
+	## hands. This is the only shot of a hotseat table, and it is still the app's
+	## own `_on_start` path (the retired bots switch released, not pressed).
+	var ui = _ui
+	ui.bots_check.set_pressed_no_signal(false)
+	ui.players_spin.value = SEATS
+	ui.seed_spin.value = SEED
+	ui.humans_option.select(1)  # two humans sharing this device
+	ui._on_start()
+	ui.bot_timer.stop()
+
+
 func _stack(ui, cards: Array[Card]) -> void:
 	## Replace the deck with a known draw order. draw() is pop_back(), so append
 	## reversed: cards[0] becomes the next draw.
@@ -221,8 +251,8 @@ func _grab(shot_name: String) -> void:
 
 
 func _finish() -> void:
-	if _failed or _saved < 4:
-		printerr("SHOTS_FAIL: saved %d shot(s), failed=%s" % [_saved, _failed])
+	if _failed or _saved < SHOTS:
+		printerr("SHOTS_FAIL: saved %d of %d shot(s), failed=%s" % [_saved, SHOTS, _failed])
 		quit(1)
 	else:
 		print("%s (%d shots to %s)" % [MARKER, _saved, _out])

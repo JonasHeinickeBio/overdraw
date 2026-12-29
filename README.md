@@ -14,8 +14,9 @@ end-to-end by an AI agent or a shell script.
 ## Rules
 
 **Goal.** First player to reach **200 total points** across rounds wins. The
-target is checked at the end of each round; if two players cross it in the same
-round, the one sitting at the earlier seat wins.
+target is checked at the end of each round, and the **highest total** over it wins:
+several players can cross 200 in the same round, and seat order only decides an
+exact tie.
 
 ### Deck composition — 94 cards
 
@@ -28,8 +29,10 @@ round, the one sitting at the earlier seat wins.
 | 3 | **Squall** | | force an opponent to draw 3 cards (a bust stops the rest) |
 | 3 | **Parachute** | | kept in hand; cancels one bust (one duplicate draw) |
 
-79 + 4 + 2 + 9 = 94. Number 0 is worth nothing but is still a number, so
-drawing a second `0` busts you like any other duplicate.
+79 + 4 + 2 + 9 = 94. Number 0 is worth nothing but is still a number: it fills one
+of the seven unique slots an Overdraw counts. It has exactly one copy in the deck,
+though, so no duplicate draw can ever be a `0` — the lowest number that can bust
+you is `2`, and only once you are already holding one.
 
 ### Round flow
 
@@ -62,19 +65,26 @@ round score = (sum of number values + sum of bonus values) × multiplier + 15 ×
 `multiplier` is 2 when the row holds a `×2` card, otherwise 1. Overdraw
 contributes the flat 15 shown above, once per round.
 
+Full rules reference, including every edge case and a worked scoring example:
+[`docs/RULES.md`](docs/RULES.md). Where this summary and that document differ in
+wording, `docs/RULES.md` and the code are authoritative.
+
 ---
 
 ## Screenshots
 
 Real frames captured from the running game (see
-[`scripts/tools/capture_shots.gd`](scripts/tools/capture_shots.gd)).
+[`scripts/tools/capture_shots.gd`](scripts/tools/capture_shots.gd) — it needs a
+display, so it runs under Xvfb rather than in CI).
 
 | | |
 |:--:|:--:|
 | ![Main menu](docs/images/01-main-menu.png) | ![Round in progress](docs/images/02-round-table.png) |
-| **Main menu** — pick seats, fill them with bots, set a seed, press START. | **Mid-round table** — rivals' rows, the score line, bust risk and your chips. |
-| ![Action prompt](docs/images/03-action-prompt.png) | ![Win banner](docs/images/04-win-banner.png) |
-| **Action prompt** — a drawn Anchor waiting for the player to pick a target. | **Game over** — the win banner over the final scoreboard. |
+| **Main menu** — seats, humans, seed, then START. | **Mid-round table** — rival rows, bust risk, the log, your chips and your round total. |
+| ![Action prompt](docs/images/03-action-prompt.png) | ![Hotseat hand-off](docs/images/05-hotseat-ready.png) |
+| **Action prompt** — a drawn Anchor waiting for a target: one button per live rival, plus Drop. | **Pass and play** — two humans on one device: the next player's hand stays hidden until they press READY. |
+| ![Win banner](docs/images/04-win-banner.png) | |
+| **Game over** — the win line over the final scoreboard. | |
 
 ---
 
@@ -302,6 +312,8 @@ overdraw/
 ├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke
 ├── addons/gut/             # GUT 9.4.0, vendored
 ├── scenes/main.tscn        # one Control node; the UI is built in code
+├── docs/RULES.md           # full rulebook, cited to the engine
+├── docs/images/            # README screenshots (`.gdignore`: not game assets)
 ├── scripts/
 │   ├── core/               # pure rules engine — no nodes, no signals, no I/O
 │   │   ├── card.gd         # card data + deck constants (Card)
@@ -311,6 +323,7 @@ overdraw/
 │   │   └── bot.gd          # expected-value push-your-luck AI (Bot)
 │   ├── cli/cli.gd          # headless CLI frontend (SceneTree script)
 │   ├── tools/ui_smoke.gd   # headless UI driver used by the gate (not gameplay code)
+│   ├── tools/capture_shots.gd  # README screenshot generator (needs a display)
 │   └── ui/main.gd          # Godot frontend (menu + table, built in code)
 └── tests/                  # GUT test scripts (extend GutTest)
 ```
