@@ -15,6 +15,8 @@ extends RefCounted
 ##   - 7 unique numbers => Overdraw: +15, round continues.
 ##   - Anchor: force a target to bank. Squall: force a target to draw 3.
 ##   - Score = (numbers + bonuses) * multiplier + 15 if overdraw.
+##   - A card that leaves the deck without joining a row goes to `retired`
+##     (see the conservation note there), which is logged as it happens.
 
 enum Phase { WAITING, TURN, ACTION_PENDING, ROUND_END, GAME_OVER }
 
@@ -30,6 +32,20 @@ var round_number: int = 0
 var winner: int = -1          ## index of the winning player (GAME_OVER)
 var pending_action: Card = null  ## drawn Anchor/Squall awaiting a target
 var log: Array[String] = []
+
+## Cards drawn this round that are out of play: an opening Anchor/Squall that
+## was discarded, a Parachute (the flag is the state, the card is here), an
+## Anchor/Squall awaiting or already spent, the duplicate a Parachute ate, and
+## the row a bust cleared. Fresh each round.
+##
+## This makes the deck exactly conserved inside a round: every card is either
+## still in the deck, on a seat's row, or retired, so
+## `deck.size() + rows + retired.size() == Deck.TOTAL_CARDS` at every point
+## (tests/test_engine_fuzz.gd asserts it after every engine call). A card is
+## retired the moment it leaves the deck, not when its effect resolves: the
+## pointer that keeps it usable (`pending_action`, `parachute_held`) is state,
+## never a place a card sits.
+var retired: Array[Card] = []
 
 
 # ---------------------------------------------------------------- setup
@@ -54,6 +70,7 @@ func next_round() -> void:
 	round_number += 1
 	phase = Phase.TURN
 	pending_action = null
+	retired.clear()  # the retired pile is per-round, like the deck it came from
 	for p in players:
 		p.reset_round()  # total_score persists across rounds
 	deck = Deck.build()
@@ -69,13 +86,16 @@ func next_round() -> void:
 func _deal_opening() -> void:
 	## One face-up card per player. Opening Anchor/Squall are discarded
 	## (no meaningful target before play); Parachute is kept; everything
-	## else stays in the player's row.
+	## else stays in the player's row. Either way the card leaves the deck,
+	## so anything not kept on a row is retired here.
 	for p in players:
 		var c := deck.draw()
 		match c.kind:
 			Card.Kind.ANCHOR, Card.Kind.SQUALL:
+				_retire(c)
 				_add_log("%s discards opening %s" % [p.name, c.display_name()])
 			Card.Kind.PARACHUTE:
+				_retire(c)  # held in its own flag, never on the row
 				p.parachute_held = true
 				_add_log("%s holds a Parachute" % p.name)
 			_:
@@ -128,7 +148,10 @@ func stay() -> void:
 func use_action_on(target: int) -> Dictionary:
 	## Plays the pending Anchor/Squall on `target` (any active player
 	## except the actor). Returns {card, target, results} where results
-	## holds one entry per Squall draw actually made.
+	## holds one entry per Squall draw actually made. Each of those entries
+	## is a _resolve_draw result plus "discarded_action", true when the forced
+	## draw turned up an Anchor/Squall: a forced draw cannot choose a target,
+	## so that card is retired with no effect (and logged).
 	assert(phase == Phase.ACTION_PENDING, "no pending action")
 	assert(target >= 0 and target < players.size(), "bad target index")
 	assert(target != current, "cannot target yourself")
@@ -146,11 +169,24 @@ func use_action_on(target: int) -> Dictionary:
 				if not t.active or t.busted or deck.is_empty():
 					break  # fewer than three draws when the target busts or the deck runs out
 				var c := deck.draw()
+				# An action turned up by a FORCED draw is spent on the spot: the
+				# target is not on turn and the pending slot holds one card for
+				# the seat choosing a target, so handing it over would move the
+				# turn. The card is already retired (it left the deck); clear the
+				# slot _resolve_draw filled, and log what really happened.
+				var flipped := c.kind == Card.Kind.ANCHOR or c.kind == Card.Kind.SQUALL
 				var r := _resolve_draw(t, c)
+				r["discarded_action"] = flipped
 				result["results"].append(r)
 				if r["busted"]:
 					_add_log("%s BUSTS on %s!" % [t.name, c.display_name()])
 					break
+				if flipped:
+					pending_action = null
+					phase = Phase.TURN
+					_add_log("%s's forced draw flips %s — discarded, no effect"
+							% [t.name, c.display_name()])
+					continue
 				_add_log("%s is forced to draw %s" % [t.name, c.display_name()])
 	pending_action = null
 	phase = Phase.TURN  # the actor's turn continues after playing an action
@@ -158,7 +194,8 @@ func use_action_on(target: int) -> Dictionary:
 
 
 func discard_action() -> void:
-	## Drops the pending Anchor/Squall instead of playing it.
+	## Drops the pending Anchor/Squall instead of playing it. The card itself
+	## retired the moment it left the deck, so there is nothing to move here.
 	assert(phase == Phase.ACTION_PENDING, "no pending action")
 	_add_log("%s drops the %s" % [players[current].name, pending_action.display_name()])
 	pending_action = null
@@ -179,6 +216,8 @@ func _no_draw_result() -> Dictionary:
 
 func _resolve_draw(p: PlayerState, c: Card) -> Dictionary:
 	## Applies a drawn card to player p. Mutates state; returns a result dict.
+	## Every card that does not end up on p's row is retired here, which is what
+	## keeps the deck conserved (see `retired`).
 	var result := {
 		"card": c, "added": false, "busted": false,
 		"survived_parachute": false, "overdraw": false,
@@ -188,9 +227,12 @@ func _resolve_draw(p: PlayerState, c: Card) -> Dictionary:
 			if p.has_number(c.value):
 				if p.parachute_held:
 					p.parachute_held = false
+					_retire(c)  # the duplicate the Parachute ate leaves play
 					result["survived_parachute"] = true
 					_add_log("%s spends the Parachute on a duplicate %s" % [p.name, c.display_name()])
 				else:
+					_retire_row(p)  # the row goes down with them
+					_retire(c)      # and the duplicate lands nowhere else
 					p.bust()
 					result["busted"] = true
 			else:
@@ -204,12 +246,26 @@ func _resolve_draw(p: PlayerState, c: Card) -> Dictionary:
 			p.round_cards.append(c)
 			result["added"] = true
 		Card.Kind.PARACHUTE:
+			_retire(c)  # held in its own flag from the moment it is drawn
 			p.parachute_held = true
 			result["added"] = true
 		Card.Kind.ANCHOR, Card.Kind.SQUALL:
+			_retire(c)  # out of the deck; pending_action is the pointer, not a row
 			pending_action = c
 			phase = Phase.ACTION_PENDING
 	return result
+
+
+func _retire(c: Card) -> void:
+	## Takes a card a player just drew out of play for the rest of the round.
+	retired.append(c)
+
+
+func _retire_row(p: PlayerState) -> void:
+	## Takes the whole row a busting player was holding out of play. Must run
+	## before PlayerState.bust(), which clears it.
+	for c in p.round_cards:
+		retired.append(c)
 
 
 func _advance_turn() -> void:

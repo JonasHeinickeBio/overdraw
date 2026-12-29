@@ -91,6 +91,19 @@ func _deck_order(state: GameState) -> String:
 	return ",".join(parts)
 
 
+func _rows(state: GameState) -> int:
+	## Cards sitting on seat rows: the middle term of the conservation equality,
+	## deck + rows + retired == Deck.TOTAL_CARDS, that the engine guarantees inside
+	## a round (see test_the_deck_is_conserved_after_every_call_of_a_scripted_game
+	## and, over the bot corpus, tests/test_engine_fuzz.gd).  Only meaningful for a
+	## game driven through the public API: _stack() and _give() move cards around
+	## behind the engine's back.
+	var n := 0
+	for p in state.players:
+		n += p.round_cards.size()
+	return n
+
+
 # ---------------------------------------------------------------- start_game
 
 func test_start_game_enters_the_turn_phase_and_deals_openings() -> void:
@@ -481,3 +494,181 @@ func test_next_round_resets_rows_and_keeps_totals() -> void:
 		assert_false(p.overdraw)
 		assert_eq(p.lost, 0)
 		assert_lte(p.round_cards.size(), 1, "only the new opening card, if any")
+	assert_lte(state.retired.size(), state.players.size(),
+		"the retired pile is fresh: only the new deal could have filled it")
+
+
+# ---------------------------------------------------------------- retired pile
+## Cards leave the deck through five doors: the opening discard, a Parachute
+## (held as a flag), an Anchor/Squall awaiting a target, a Parachute eating a
+## duplicate, and a bust.  `retired` is where all of them land, which is what
+## makes `deck + rows + retired == 94` true at every point inside a round.
+## These tests drive one door each (the equality over a whole game is
+## test_the_deck_is_conserved_after_every_call_of_a_scripted_game and, over the
+## bot corpus, tests/test_engine_fuzz.gd).
+
+func test_a_squall_target_that_turns_up_an_anchor_discards_it() -> void:
+	## The door that used to swallow the card in silence.
+	var state := _game(3, 96)
+	var idx := state.current
+	_give(state, idx, _number_row(4, 4))
+	var target := _in_play_other_than(state, idx)
+	var victim := _fresh(state, target)
+	# Draw order: the Squall, an Anchor, then two safe numbers.
+	_stack(state, [Card.squall(), Card.anchor(), Card.number(2), Card.number(3)])
+	state.hit()
+	var res: Dictionary = state.use_action_on(target)
+	var results: Array = res["results"]
+	assert_eq(results.size(), 3, "discarding the Anchor does not stop the storm")
+	var entry: Dictionary = results[0]
+	var flipped: Card = entry["card"]
+	assert_eq(flipped.kind, Card.Kind.ANCHOR, "the first forced draw is the Anchor")
+	assert_true(bool(entry["discarded_action"]), "the result entry reports the discard")
+	assert_false(bool(entry["added"]), "the Anchor never entered a row")
+	assert_null(state.pending_action, "the target does NOT get a pending action")
+	assert_eq(state.phase, GameState.Phase.TURN, "the actor keeps their turn")
+	assert_eq(state.current, idx, "and turn order is untouched")
+	assert_true(state.retired.has(flipped), "the discarded Anchor is retired, not vanished")
+	assert_eq(state.retired.count(res["card"]), 1, "the played Squall retired once, when drawn")
+	assert_eq(victim.round_cards.size(), 2, "the two numbers after it were drawn and kept")
+	var victim_name: String = victim.name
+	assert_true(state.log.has("%s's forced draw flips Anchor — discarded, no effect"
+			% victim_name), "the discard is logged")
+	assert_false(state.log.has("%s is forced to draw Anchor" % victim_name),
+		"and the plain forced-draw line is not printed for a card with no effect")
+
+
+func test_an_opening_action_is_discarded_into_the_retired_pile() -> void:
+	## The deal is the first door.  _deal_opening() runs on a stacked deck so the
+	## opening cards are known rather than shuffled in.
+	var state := _game(3, 97)
+	for i in range(state.players.size()):
+		_fresh(state, i)
+	var before := state.retired.size()
+	_stack(state, [Card.squall(), Card.anchor(), Card.number(4)])
+	state._deal_opening()
+	assert_eq(state.retired.size(), before + 2, "both opening actions were retired")
+	assert_eq(state.players[0].round_cards.size(), 0, "the Squall seat kept nothing")
+	assert_eq(state.players[1].round_cards.size(), 0, "and so did the Anchor seat")
+	assert_eq(state.players[2].round_cards.size(), 1, "the number seat kept its card")
+	assert_true(state.log.has("P1 discards opening Squall"), "the discard is still logged")
+	assert_eq(state.deck.size(), 0, "one card per seat left the deck")
+
+
+func test_dropping_the_pending_action_leaves_it_in_the_retired_pile() -> void:
+	var state := _game(3, 98)
+	var idx := state.current
+	_give(state, idx, _number_row(4, 4))
+	_stack(state, [Card.anchor(), Card.number(9)])
+	var before := state.retired.size()
+	var r: Dictionary = state.hit()
+	var drawn: Card = r["card"]
+	assert_true(bool(r["pending"]), "the Anchor waits for a target")
+	assert_eq(state.retired.size(), before + 1,
+		"the card retired as it left the deck, while still awaiting a target")
+	assert_true(state.retired.has(drawn), "the pending Anchor is the retired card")
+	state.discard_action()
+	assert_null(state.pending_action, "the pending slot is empty again")
+	assert_eq(state.retired.size(), before + 1, "dropping it does not move it twice")
+	assert_true(state.retired.has(drawn), "the dropped Anchor stays in the pile")
+	assert_eq(state.deck.size(), 1, "nothing else was drawn")
+
+
+func test_a_bust_retires_the_lost_row_and_the_busting_card() -> void:
+	var state := _game(3, 99)
+	var idx := state.current
+	var held: Array = [Card.number(6), Card.bonus(10)]
+	var p := _give(state, idx, held)
+	_stack(state, [Card.number(6), Card.number(2)])
+	var before := state.retired.size()
+	var r: Dictionary = state.hit()
+	assert_true(bool(r["busted"]), "the duplicate busts")
+	assert_eq(state.retired.size(), before + 3,
+		"the two cards it held and the duplicate that busted it are all retired")
+	assert_true(state.retired.has(held[0]), "the row's 6 is retired")
+	assert_true(state.retired.has(held[1]), "the row's +10 is retired")
+	assert_true(state.retired.has(r["card"]), "the busting duplicate is retired")
+	assert_eq(p.round_cards.size(), 0, "the row itself is empty")
+	assert_eq(p.lost, 16, "and it is still the row worth 16 that was lost")
+	assert_eq(state.deck.size(), 1, "only the duplicate was drawn")
+
+
+func test_a_parachute_retires_its_card_when_drawn_and_a_save_the_duplicate() -> void:
+	var state := _game(3, 100)
+	var idx := state.current
+	var p := _give(state, idx, _number_row(6, 6))
+	_stack(state, [Card.parachute(), Card.number(6), Card.number(2)])
+	var before := state.retired.size()
+	var drawn: Dictionary = state.hit()
+	assert_true(bool(p.parachute_held), "the Parachute is now a flag on the seat")
+	assert_eq(state.retired.size(), before + 1,
+		"the Parachute card retires when drawn: the flag is the state")
+	assert_true(state.retired.has(drawn["card"]), "the Parachute card is in the pile")
+	state.current = idx  # hit() passed the turn on; take it back for the save
+	var spent: Dictionary = state.hit()
+	assert_true(bool(spent["survived_parachute"]), "the held Parachute eats the duplicate")
+	assert_false(bool(spent["busted"]), "and the seat survives")
+	assert_eq(state.retired.size(), before + 2, "the eaten duplicate is retired too")
+	assert_true(state.retired.has(spent["card"]), "it is the duplicate, not a row card")
+	assert_eq(p.round_cards.size(), 1, "the row still holds only its own 6")
+
+
+func test_the_deck_is_conserved_after_every_call_of_a_scripted_game() -> void:
+	## The equality, over a whole game played through the public API only: no
+	## _stack() and no _give(), both of which move cards behind the engine's back.
+	## deck + rows + retired == 94 after every single hit/stay/action/next_round.
+	## Seed 131 is chosen because this script walks every door into the pile on
+	## the way to GAME_OVER — busts, drawn actions, dropped actions and a Squall
+	## target turning up an Anchor of its own — which the asserts below pin so the
+	## test cannot quietly decay into a walkover that conserves an idle deck.
+	var state := _game(3, 131)
+	var hits := 0
+	var busts := 0
+	var actions := 0
+	var dropped := 0
+	var squall_discards := 0
+	var steps := 0
+	while state.phase != GameState.Phase.GAME_OVER and steps < 600:
+		steps += 1
+		match state.phase:
+			GameState.Phase.TURN:
+				var p := state.players[state.current]
+				if state.deck.is_empty() or p.round_cards.size() >= 4:
+					state.stay()
+				else:
+					var r: Dictionary = state.hit()
+					hits += 1
+					if bool(r["busted"]):
+						busts += 1
+			GameState.Phase.ACTION_PENDING:
+				actions += 1
+				var t := _in_play_other_than(state, state.current)
+				if t >= 0:
+					var res: Dictionary = state.use_action_on(t)
+					for e in res["results"]:
+						if bool(e["discarded_action"]):
+							squall_discards += 1
+				else:
+					state.discard_action()
+					dropped += 1
+			GameState.Phase.ROUND_END:
+				state.next_round()
+				assert_lte(state.retired.size(), state.players.size(),
+					"round %d starts from a fresh pile (only the deal has drawn)"
+					% state.round_number)
+			GameState.Phase.WAITING:
+				fail_test("a started game is never in WAITING")
+		var rows := _rows(state)
+		var pile := state.retired.size()
+		assert_eq(state.deck.size() + rows + pile, Deck.TOTAL_CARDS,
+			"step %d: deck %d + rows %d + retired %d is not %d"
+			% [steps, state.deck.size(), rows, pile, Deck.TOTAL_CARDS])
+	assert_eq(state.phase, GameState.Phase.GAME_OVER,
+		"the scripted game reached GAME_OVER (phase %d after %d steps)"
+		% [state.phase, steps])
+	assert_gte(state.round_number, 5, "it took several rounds to reach 200")
+	assert_gte(hits, 20, "the script really played (%d hits)" % hits)
+	assert_gte(busts, 1, "including a bust, the door that clears a row")
+	assert_gte(actions, 1, "an Anchor/Squall drawn, the pending door")
+	assert_gte(squall_discards, 1, "and a Squall target that flipped an action")
+
