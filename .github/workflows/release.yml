@@ -281,17 +281,21 @@ jobs:
       # The same session then proves a click actually lands, because rendering
       # was never the thing that broke: v0.1.1 satisfied every marker above and
       # ignored the mouse entirely (issue #20, shipped that way). The proof is
-      # the measurement a player makes — did the screen change — taken through
+      # the measurement a player makes — did the screen change — driven through
       # the W3C Actions endpoint (real Chrome input events into the canvas, the
-      # same path a trackpad takes) and diffed pixel by pixel:
-      #   empty menu space  -> 0.000% of the frame changed (the control: without
-      #     this, any redraw at all would look like a hit)
-      #   START             -> 50.0% changed (the hotseat menu swaps for the table)
-      #   HIT               -> 9.0% changed (the table is live one layer deeper)
-      # Those three numbers are this build's measurements on v0.1.2; the same
-      # probe on the published v0.1.1 zip prints 0.000% for all of them and the
-      # gate goes red. Frames are written to $RUNNER_TEMP/web-click-frames so a
-      # failure says what the click hit.
+      # same path a trackpad takes) and diffed pixel by pixel. Numbers below are
+      # this build's own, measured on a web export of main:
+      #   hover over START   22,316 px repainted -> the point is on a control
+      #   click empty space  0.000% of the frame (the control: without this, any
+      #                      redraw at all would look like a hit)
+      #   click START        50.0% (the hotseat menu swaps for the table)
+      #   click HIT          1.9-9.0% (the table is live one layer deeper)
+      # Pointed-at targets, not guessed ones: the HIT button is located by the
+      # colour main.gd gives it, and the hover probe re-checks START's point, so
+      # a restyled menu fails as "the point is not over a control" instead of as
+      # a mysterious zero. The same probe against the published v0.1.1 zip prints
+      # 0 px everywhere and goes red. Frames land in $RUNNER_TEMP/web-click-frames
+      # so a failure says what the click actually hit.
       - name: Smoke test web build in headless Chrome
         env:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}
@@ -331,19 +335,27 @@ jobs:
 
           # Click targets, in viewport CSS pixels. The canvas fills the viewport 1:1 here
           # (the window is sized to the design aspect), so these are game pixels too.
-          # Measured off this build's own render at the design size 1280x720, by taking a
-          # screenshot and taking the bounding box of the drawn control:
-          #   START  button rect x 408..871, y 437..483 -> centre (640, 460); x is the
-          #     design centre because the menu column is centred, y is measured
-          #   empty menu space (640, 660) -> below "How to play", inside the window
-          #   HIT    button rect x 16..195, y 664..707  -> centre (106, 685); the table's
-          #     action row is bottom-left anchored, so x is an absolute offset
+          # Measured off this build's own render at the design size 1280x720 by sweeping
+          # the pointer and watching for Godot's hover highlight, which draws exactly
+          # where a Control is:
+          #   START  button rect y 452..499 (the menu's centred column), so x is the
+          #     design centre and y is that rect's middle: (640, 476). The menu grows
+          #     downwards when a row is added (the "Sound" row moved START 18px), so this
+          #     point is kept in the middle of the rect and HOVER below re-checks it.
+          #   empty menu space (640, 700) -> below "How to play" (rect y 516..547) with
+          #     150px of clearance, inside the window.
+          #   HIT is located from the frame rather than trusted to a constant: the action
+          #     buttons are the only thing drawn in Color("#5bb87a"), and their centre is
+          #     measured out of the frame taken after START (rect as measured: x 16..195,
+          #     y 664..707). HIT stays the fallback if no such region is found.
           # PARK keeps the pointer off every control while a frame is grabbed: Godot draws
           # a hover highlight, and a parked pointer cannot fake a state change.
           PARK = (8, 8)
-          EMPTY = (640, 660)
-          START = (640, 460)
-          HIT = (106, 685)
+          EMPTY = (640, 700)
+          START = (640, 476)
+          HIT = (105, 685)                    # replaced by the located centre when found
+          HIT_FALLBACK = (105, 685)
+          HIT_GREEN = (91, 184, 122)          # main.gd: _big_button("HIT (draw)", ...)
           # The gate is the ratio of changed pixels, not the coordinates: a no-op click is
           # measured at 0.000% and the menu -> table swap at 50.0%, so the control ceiling
           # and the two floors separate "input reached a Control" from noise. If the menu
@@ -449,6 +461,31 @@ jobs:
               return n, w * h
 
 
+          def bbox(img, rgb, tol=8, smallest=2000):
+              """Centre of the region drawn in `rgb` (at least `smallest` px), or None.
+              Rows are pre-filtered with a C-level byte search, so this stays cheap."""
+              w, h, ch, rows = img
+              stride = w * ch
+              want = bytes(rgb)
+              x0 = y0 = w
+              x1 = y1 = -1
+              n = 0
+              for y in range(h):
+                  s = y * stride
+                  row = bytes(rows[s:s + stride])
+                  if want not in row:
+                      continue
+                  for x in range(w):
+                      i = s + x * ch
+                      if (abs(rows[i] - rgb[0]) <= tol and abs(rows[i + 1] - rgb[1]) <= tol
+                              and abs(rows[i + 2] - rgb[2]) <= tol):
+                          n += 1
+                          x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
+              if n < smallest:
+                  return None
+              return (x0 + x1) // 2, (y1 + y0) // 2, n
+
+
           def pointer(actions):
               """Drive one real mouse through the W3C Actions endpoint (the same input
               path a hand on a touchpad takes: Chrome -> the canvas element -> Godot)."""
@@ -457,15 +494,33 @@ jobs:
                    "actions": actions}]})
 
 
-          def frame(tag):
-              """Park the pointer, let the engine settle, grab a frame (kept on disk as
-              the PNG, and decoded in memory for the diff)."""
+          def park():
+              """Park the pointer away from every control and let the frame settle."""
               pointer([{"type": "pointerMove", "duration": 0, "x": PARK[0], "y": PARK[1]}])
               time.sleep(0.7)
+
+
+          def grab(tag=None):
               png = call("GET", f"/session/{sid}/screenshot")
-              os.makedirs(FRAMES, exist_ok=True)
-              open(os.path.join(FRAMES, f"{tag}.png"), "wb").write(base64.b64decode(png))
+              if tag:
+                  os.makedirs(FRAMES, exist_ok=True)
+                  open(os.path.join(FRAMES, f"{tag}.png"), "wb").write(base64.b64decode(png))
               return decode(png)
+
+
+          def frame(tag):
+              """A parked, settled frame, kept on disk for a post-mortem and decoded in
+              memory for the diff."""
+              park()
+              return grab(tag)
+
+
+          def hover(at):
+              """Move onto a point and report how much of the frame Godot repainted: a
+              control draws a hover highlight, empty space draws nothing."""
+              pointer([{"type": "pointerMove", "duration": 0, "x": at[0], "y": at[1]}])
+              time.sleep(0.35)
+              return grab()
 
 
           def click(at, settle=2.5):
@@ -530,6 +585,16 @@ jobs:
               # player would notice the difference — three clicks, two of them expected to
               # change pixels and one of them expected to change nothing.
               menu = frame("a-menu")
+              # A control repaints when the pointer enters it, so this says whether the
+              # point below is on a control at all. Evidence, not a gate: a theme without
+              # a hover state must not turn this red while clicking still works. A stale
+              # coordinate shows up here as 0 px, which is the difference between "the
+              # menu moved" and "picking is broken again".
+              hov, _ = changed(menu, hover(START))
+              lines.append(f"HOVER {START[0]},{START[1]} repainted {hov} px — "
+                           + ("a control is there" if hov else
+                              "nothing: the point is not over a control, or mouse motion "
+                              "never reaches the UI (issue #20)"))
               click(EMPTY)
               control = frame("b-control")
               c_n, total = changed(menu, control)
@@ -541,6 +606,14 @@ jobs:
               # timer), so a change here is not by itself hit-testing evidence — which is
               # why it is only required to be non-zero, and why nothing about the game
               # state is asserted anywhere in this gate.
+              found = bbox(started, HIT_GREEN)
+              if found:
+                  HIT = (found[0], found[1])
+                  lines.append(f"TARGET HIT {HIT[0]},{HIT[1]} located from {found[2]} px of the "
+                               "action button's own theme colour")
+              else:
+                  lines.append(f"TARGET HIT {HIT[0]},{HIT[1]} fallback coordinate (no "
+                               "green action button found in the table frame)")
               click(HIT)
               t_n, _ = changed(started, frame("d-action"))
               c_pct, s_pct, t_pct = (100.0 * n / total for n in (c_n, s_n, t_n))
@@ -557,7 +630,9 @@ jobs:
                            f"START click changed {s_pct:.3f}% (want >= {START_MIN}%), "
                            f"HIT click changed {t_pct:.3f}% (want >= {HIT_MIN}%). "
                            f"A zero next to START is issue #20: the build renders but no "
-                           f"mouse event reaches a Control. Frames: {FRAMES}")
+                           f"mouse event reaches a Control; the HOVER and TARGET lines above "
+                           f"say whether the point was over a control at all. "
+                           f"Frames: {FRAMES}")
               print(f"click proof: empty-space {c_pct:.3f}% (ceiling {CONTROL_MAX}%), "
                     f"START {s_pct:.1f}% (floor {START_MIN}%), HIT {t_pct:.3f}% (floor {HIT_MIN}%)")
           finally:
