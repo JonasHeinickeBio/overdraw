@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual run from the Actions tab (or `gh workflow run ci.yml`).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,7 +27,9 @@ jobs:
           godot --version
 
       # Single gate for the repo: imports the project (builds the .godot/
-      # class_name cache), parse-checks every .gd file with --check-only, then
-      # runs the GUT suite in res://tests. Fails the build on anything else.
+      # class_name cache), parse-checks every .gd file with --check-only, runs
+      # the GUT suite in res://tests, then boots the GUI headlessly twice — the
+      # main scene for 20 frames, and scripts/tools/ui_smoke.gd, which drives the
+      # UI's own button handlers. Fails the build on anything else.
       - name: Import, parse-check and test
         run: ./tools/check.sh

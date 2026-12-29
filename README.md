@@ -209,9 +209,18 @@ tools/check.sh
 ```
 
 That is the whole gate (no Python here, so no ruff/mypy/pytest): it imports the
-project, parse-checks every `.gd` file with `--check-only`, and runs the GUT
-suite. Non-zero exit on any failure. Use `GODOT=/path/to/godot tools/check.sh`
-when the binary is not on `PATH`.
+project, parse-checks every `.gd` file with `--check-only`, runs the GUT suite,
+then boots the GUI headlessly twice — the main scene for 20 frames, and a driver
+script that presses the UI's own buttons. Non-zero exit on any failure. Use
+`GODOT=/path/to/godot tools/check.sh` when the binary is not on `PATH`.
+
+The GUI steps matter because GUT only exercises `scripts/core`: everything in
+`scripts/ui/main.gd` would otherwise be unchecked. Godot exits **0** even when a
+script threw at runtime, so those steps also fail on any `ERROR:`,
+`SCRIPT ERROR` or `Parse Error` line on stderr — except the engine's own
+exit-time `N RID allocations of type … were leaked at exit` reports, which a
+clean headless boot prints too and which no project code can prevent (the filter
+is that one line shape, nothing else, and the count is echoed on the PASS line).
 
 Tests run under [GUT](https://github.com/bitwes/Gut) 9.4.0, vendored in
 `addons/gut/` (no submodule — 9.4.0 is the release that still loads on Godot
@@ -232,7 +241,7 @@ godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
 overdraw/
 ├── overdraw                # bash wrapper: launches the headless CLI
 ├── project.godot           # Godot 4.3 project (main scene: scenes/main.tscn)
-├── tools/check.sh          # quality gate: import + parse check + GUT
+├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke
 ├── addons/gut/             # GUT 9.4.0, vendored
 ├── scenes/main.tscn        # one Control node; the UI is built in code
 ├── scripts/
@@ -243,6 +252,7 @@ overdraw/
 │   │   ├── game_state.gd   # the state machine: phases, turns, rounds (GameState)
 │   │   └── bot.gd          # expected-value push-your-luck AI (Bot)
 │   ├── cli/cli.gd          # headless CLI frontend (SceneTree script)
+│   ├── tools/ui_smoke.gd   # headless UI driver used by the gate (not gameplay code)
 │   └── ui/main.gd          # Godot frontend (menu + table, built in code)
 └── tests/                  # GUT test scripts (extend GutTest)
 ```

@@ -24,9 +24,11 @@ godot --headless --editor --quit --path .   # imports the project, generates the
 Then:
 
 ```bash
-tools/check.sh                # THE gate: import + parse check + GUT. Non-zero on failure.
+tools/check.sh                # THE gate: import + parse + GUT + headless GUI smoke.
 godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
   -gdir=res://tests -ginclude_subdirs -gexit       # tests only
+godot --headless --path . --quit-after 20          # GUI boot smoke (20 frames)
+godot --headless --path . -s res://scripts/tools/ui_smoke.gd  # UI drive smoke
 godot --path .                # run the GUI (or open project.godot, press F5)
 ./overdraw                    # run the headless CLI (reads commands from stdin)
 ./overdraw cmd "new 1 2 42" "status" "hit" "stay"  # one-shot CLI (quoting optional)
@@ -74,10 +76,17 @@ scripts/core/   pure rules engine — all RefCounted, no Node, no signals, no au
 scripts/cli/    headless frontend (SceneTree script, stdin session + one-shot `cmd` mode)
 scripts/ui/     Godot frontend (Control script that builds its own scene tree in code;
                 scenes/main.tscn is a one-node shell on purpose)
+scripts/tools/  gate-only helpers, not gameplay code (ui_smoke.gd drives the UI headlessly)
 tests/          GUT test scripts
-tools/check.sh  the quality gate
+tools/check.sh  the quality gate (import, parse, GUT, headless GUI smoke)
 overdraw        bash wrapper around `godot --headless -s res://scripts/cli/cli.gd --`
 ```
+
+Seat naming is a working convention, not cosmetics: `main.gd _is_bot()` recognises
+a bot by its `Bot` name prefix, and both frontends number bots from **1**
+(`Bot 1..N`). The UI names the local seat `You` and its extra hot seats
+`Player 2..N`; the CLI names its human seats `Human 1..N`. `ui_smoke.gd` asserts
+the `You` / `Bot 1..N` spelling so the two frontends cannot drift apart silently.
 
 Both frontends consume `GameState` and nothing else. Rule changes go in
 `scripts/core`, never in the UI or CLI. The engine never calls into a frontend;
@@ -99,8 +108,33 @@ frontends read public state (`players`, `phase`, `current`, `deck`, `log`,
 
 ## Testing
 
-Gate: `tools/check.sh` (import → `--check-only` per `.gd` file → GUT). It exits
-non-zero on the first failing stage and prints `PASS:` / `FAIL:` lines.
+Gate: `tools/check.sh` — five stages, non-zero on the first failure:
+`import` → `--check-only` per `.gd` file → GUT → **headless GUI boot**
+(`--headless --quit-after 20`, the real main scene) → **headless UI drive**
+(`-s res://scripts/tools/ui_smoke.gd`).
+
+GUT only reaches `scripts/core`, so the last two stages are the only automated
+coverage for `scripts/ui/main.gd`. They cannot trust the exit code: Godot exits
+**0** even when a script threw at runtime (measured on 4.3.stable), so
+`tools/check.sh` also greps the run's output for `ERROR:`, `SCRIPT ERROR` and
+`Parse Error`, and wraps both runs in `timeout` because a script error that skips
+a SceneTree script's `quit()` leaves the engine running forever.
+
+The one accepted exception is the engine's own exit-time resource-leak report,
+`ERROR: N RID allocations of type … were leaked at exit.` — a clean boot of this
+project prints exactly three such lines (dummy renderer textures, shaped text
+data, fonts). They come from the headless teardown, not from Overdraw, so the
+gate filters that single line shape and nothing else, and prints how many it
+filtered. `WARNING: … leaked` lines are not gated at all. To see what a run
+really printed, run the stage by hand (see Quick Start).
+
+`scripts/tools/ui_smoke.gd` presses the buttons for you: START (and the seat
+names it produces), "How to play", HIT, STAY, NEXT ROUND, an Anchor target, a
+Squall drop, and the bot timer's callback, on a fixed seed and with the deck
+stacked where a specific card is needed. It prints `UI_SMOKE_OK` plus a check
+count, or `UI_SMOKE_FAIL: <what>` and exit 1. Keep it in sync when you rename a
+UI handler — it calls those handlers by name on purpose, so that it tests the
+same code a click does.
 
 GUT discovers files matching **`test_*.gd`** under `res://tests` (prefix `test_`,
 suffix `.gd`) — anything else is never collected, so `tests/card_test.gd` will
@@ -233,6 +267,14 @@ Rules of thumb:
 - The UI builds its whole scene tree in code from one `Control` node, so
   `scenes/main.tscn` edits by the editor can be misleading — the real layout
   lives in `scripts/ui/main.gd`.
+- **A `-s` SceneTree script's `_initialize()` runs before the first frame.** A node
+  you `root.add_child()` there has *not* had its `_ready()` yet, so reading the
+  members `_ready()` builds (anything in `ui_smoke.gd`) fails with `Invalid access
+  to property ... on a base object of type 'Nil'`. Do the work from `_process()`,
+  and remember that an error thrown there skips your `quit()` — which leaves the
+  engine running, i.e. a hanging CI job (the gate's `timeout` is what stops it).
+- **`--quit-after <N>` needs N ≥ 1.** `--quit-after 0` never quits. `20` frames is
+  enough for `_ready()`, one layout pass and the bot `Timer` to be set up.
 
 ## Documentation
 
@@ -246,9 +288,11 @@ Rules of thumb:
 
 MVP complete: rules engine (`scripts/core`), bot opponent (`Bot`), headless
 agent-playable CLI (`scripts/cli` + `./overdraw`), GUI (menu, table, log, bot
-turns), GUT test suite, GDScript parse gate (`tools/check.sh`) and GitHub Actions
-CI (`.github/workflows/ci.yml`). Known gaps: single-device local play only (no
-networking), placeholder art, no exported builds.
+turns), GUT test suite (59 tests), a GDScript parse gate plus a headless GUI
+smoke (`tools/check.sh` + `scripts/tools/ui_smoke.gd`) and GitHub Actions CI
+(`.github/workflows/ci.yml`, also runnable by hand via `workflow_dispatch`).
+Known gaps: single-device local play only (no networking), placeholder art, no
+exported builds; the GUI smoke presses handlers but does not check pixels.
 
 ## Commit & PR Guidelines
 
