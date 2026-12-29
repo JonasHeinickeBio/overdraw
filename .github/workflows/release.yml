@@ -309,13 +309,7 @@ jobs:
           echo "design size from project.godot: ${dw}x${dh}"
 
           rm -rf dist/chrome-smoke
-          # NEGATIVE TEST, TEMPORARY (revert before merge): feed the click gate the
-          # published v0.1.1 web zip instead of this run's export. v0.1.1 boots and
-          # renders identically (all four old markers pass on it) but ignores the
-          # mouse, so only the new click floors can go red here.
-          curl -fsSL -o /tmp/v011.zip \
-            https://github.com/JonasHeinickeBio/overdraw/releases/download/v0.1.1/overdraw-web-v0.1.1.zip
-          unzip -qo /tmp/v011.zip -d dist/chrome-smoke
+          unzip -qo "dist/$WEB_ZIP" -d dist/chrome-smoke
           test -s dist/chrome-smoke/index.html
           ( cd dist/chrome-smoke && exec python3 -m http.server 8060 --bind 127.0.0.1 ) \
             >/tmp/web-server.log 2>&1 &
