@@ -1,0 +1,148 @@
+name: Release
+
+# Tag-triggered build (v*) plus manual runs from the Actions tab. Every push of a
+# v* tag also publishes (or tops up) a GitHub Release with the binary attached.
+# Tests live in ci.yml; this workflow only exports, smokes and publishes.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write # gh release create/upload on tag pushes
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.3"
+  GODOT_RELEASE: "4.3-stable"
+  PRESET: "Linux/X11"
+  OUT: "build/overdraw.x86_64"
+
+jobs:
+  export:
+    name: Export Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same 4.3-stable editor binary that ci.yml tests against, so the build
+      # that ships is produced by the engine version the suite is green on.
+      - name: Install Godot 4.3-stable editor
+        run: |
+          curl -sSL -o /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          unzip -qo /tmp/godot.zip -d /tmp/godot
+          sudo install -m755 "/tmp/godot/Godot_v${GODOT_RELEASE}_linux.x86_64" /usr/local/bin/godot
+          godot --version
+
+      # The tpz is one ~1.07 GB asset that carries every platform's templates;
+      # only the Linux ones are extracted (all arches, so changing
+      # binary_format/architecture needs no new step). Godot looks for them in
+      # ~/.local/share/godot/export_templates/<ver>.stable/ and needs the
+      # bundled version.txt to accept them.
+      - name: Install Linux export templates
+        run: |
+          curl -sSL -o /tmp/templates.tpz \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          tpl="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$tpl" /tmp/templates
+          unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/version.txt' -d /tmp/templates
+          mv /tmp/templates/templates/* "$tpl"/
+          ls -l "$tpl"
+
+      # The export only sees resources the import cache knows about, so run the
+      # same import step tools/check.sh uses before exporting.
+      - name: Import project
+        run: godot --headless --editor --quit --path .
+
+      # export_presets.cfg is gitignored on purpose (the editor rewrites it with
+      # machine-local paths), so the preset is generated here instead of
+      # committed. This block is the single source of truth; docs/BUILD.md shows
+      # how to extract it for a local build. The ';' markers are the only comment
+      # style Godot's preset parser accepts, and the extract step drops them.
+      - name: Write export preset
+        run: |
+          cat > export_presets.cfg <<'CFG'
+          ; PRESET BEGIN
+          [preset.0]
+
+          name="Linux/X11"
+          platform="Linux/X11"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="tests/*,addons/gut/*"
+          export_path="build/overdraw.x86_64"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          debug/export_console_wrapper=1
+          binary_format/embed_pck=true
+          texture_format/s3tc_bptc=true
+          texture_format/etc2_astc=false
+          binary_format/architecture="x86_64"
+          ; PRESET END
+          CFG
+
+      - name: Export ${{ env.PRESET }}
+        run: |
+          # Godot refuses to write the export if the output directory is missing.
+          mkdir -p build
+          godot --headless --path . --export-release "$PRESET" "$OUT"
+          chmod +x "$OUT"
+          ls -l build
+          sha256sum "$OUT" | tee "${OUT}.sha256"
+
+      # Not shippable unless it runs: the binary is fully self-contained
+      # (embed_pck) and only needs libc, so this works with no display server.
+      # The second command drives real game logic through the exported CLI.
+      - name: Smoke test
+        run: |
+          cd build
+          ./overdraw.x86_64 --headless --quit-after 5
+          ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd "new 1 2 42" status | grep -q "Round 1"
+          echo "smoke: exported binary boots and plays"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: overdraw-linux-x86_64
+          path: |
+            build/overdraw.x86_64
+            build/overdraw.x86_64.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      # Tags only; a missing or pre-existing release must not fail the build,
+      # the artifact above is already the deliverable for a workflow_dispatch.
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or headless: ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. Checksum: sha256sum -c overdraw.x86_64.sha256"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Release already exists (re-run of an older tag): top the assets up.
+            gh release upload "$tag" "$OUT" "${OUT}.sha256" --clobber \
+              || echo "::warning::could not attach assets to release $tag"
+          else
+            gh release create "$tag" "$OUT" "${OUT}.sha256" \
+              --verify-tag --title "Overdraw $tag" --notes "$notes" \
+              || echo "::warning::could not create release for $tag (tag missing?)"
+          fi
