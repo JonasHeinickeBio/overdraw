@@ -442,8 +442,13 @@ func _rebuild_opponents() -> void:
 	for child in opponents_box.get_children():
 		child.queue_free()
 	for i in range(state.players.size()):
-		if i == state.current and i == _hand_seat() and state.phase == GameState.Phase.TURN:
-			continue  # whoever the hand area shows is not repeated in this row
+		if i == state.current and i == _hand_seat() and _on_the_clock():
+			# Whoever the hand area shows is not repeated in this row — and the hand
+			# area keeps showing them while a drawn Anchor/Squall waits for its
+			# target, so `ACTION_PENDING` counts as "on the clock" here too. Leaving
+			# it out listed the acting human's hand twice at the same time: once in
+			# the row, once under the "Play X on:" prompt.
+			continue
 		var panel := _player_panel(i)
 		opponents_box.add_child(panel)
 

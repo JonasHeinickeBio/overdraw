@@ -95,6 +95,9 @@ func _start(ui) -> void:
 	var bot_label := _panel_name(ui, 1)
 	_check(bot_label == "Bot 1",
 		"the seat panel reads 'Bot 1' for the first bot (got '%s')" % bot_label)
+	_check(_opponents_listed(ui) == ["Bot 1", "Bot 2"],
+		"on the human's turn the row lists the rivals, not the seat whose hand is "\
+		+ "shown (got %s)" % ", ".join(_opponents_listed(ui)))
 	ui._show_rules()
 	_check(ui.message_label.text.contains("OVERDRAW"), "'How to play' writes the rules text")
 
@@ -147,6 +150,11 @@ func _anchor_on_a_stacked_deck(ui) -> void:
 	_check(_live_buttons(ui) >= 2,
 		"ACTION_PENDING built target and Drop buttons for the human (%d found)"
 		% _live_buttons(ui))
+	# The turn has not moved, so the hand area still shows the acting seat and the
+	# centre shows the card it is playing: the row must not list that seat as well.
+	_check(_opponents_listed(ui) == ["Bot 1", "Bot 2"],
+		"ACTION_PENDING does not repeat the acting seat in the opponents row (got %s)"
+		% ", ".join(_opponents_listed(ui)))
 	var target := _valid_target(ui)
 	if target >= 0:
 		var was_banked: bool = state.players[target].banked
@@ -245,6 +253,19 @@ func _live_buttons(ui) -> int:
 		if child is Button and not child.is_queued_for_deletion():
 			n += 1
 	return n
+
+
+func _opponents_listed(ui) -> Array[String]:
+	## The names in the opponents row right now, in the order the player reads them.
+	## `_rebuild_opponents` frees the previous row with `queue_free()`, and this drive
+	## never reaches the end of a frame, so the children still in the tree are the
+	## ones the player sees.
+	var names: Array[String] = []
+	for panel in ui.opponents_box.get_children():
+		if panel.is_queued_for_deletion():
+			continue
+		names.append(panel.get_child(0).get_child(0).text)
+	return names
 
 
 func _panel_name(ui, i: int) -> String:
