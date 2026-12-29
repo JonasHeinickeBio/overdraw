@@ -2,8 +2,9 @@ name: Release
 
 # Tag-triggered build (v*) plus manual runs from the Actions tab. Every push of a
 # v* tag also publishes (or tops up) a GitHub Release with the Linux binary and
-# the browser (HTML5) build attached. Tests live in ci.yml; this workflow only
-# exports, smokes and publishes.
+# the browser (HTML5) build attached, and ships the same browser build to GitHub
+# Pages so the game is playable from a link. Tests live in ci.yml; this workflow
+# only exports, smokes, publishes and deploys.
 on:
   push:
     tags:
@@ -719,3 +720,71 @@ jobs:
               --verify-tag --title "Overdraw $tag" --notes "$notes" \
               || echo "::warning::could not create release for $tag (tag missing?)"
           fi
+
+  # Publishes the browser build to GitHub Pages so the game is playable from a
+  # link. A separate job, for two reasons: actions/deploy-pages needs a token
+  # with the `pages` and `id-token` scopes that the build job has no business
+  # holding, and `needs: export` is what makes the deploy wait for the whole
+  # smoke chain above it — byte-level gate, headless-Chrome boot and the click
+  # proof all have to be green before anything reaches the public URL.
+  #
+  # Tags only, so the site always mirrors a published Release; a
+  # workflow_dispatch run builds the artifacts and leaves Pages untouched.
+  #
+  # Nothing in this job knows the engine version: it ships the zip the export
+  # job produced and asserts only Godot-stable facts (the file names come from
+  # export_path, so an engine bump needs no change here). The Pages site is
+  # configured with build_type=workflow, the route actions/deploy-pages
+  # requires — the artifact below is the source, no branch is ever published.
+  deploy:
+    name: Deploy web build to GitHub Pages
+    needs: export
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # download-artifact: read the web zip the export job uploaded
+      pages: write # upload-pages-artifact + deploy-pages
+      id-token: write # deploy-pages authenticates to Pages with an OIDC token
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # The same zip that goes on the Release, not a second export: what people
+      # play is byte-for-byte what the smoke steps above booted.
+      - name: Download web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: overdraw-web
+          path: web-in
+
+      # The zip is root-flat (index.html at the archive root, which is also what
+      # itch.io wants and what the packaging step guarantees), so unpacking it
+      # into site/ puts index.html exactly where Pages serves it from. The
+      # checksum is re-verified here rather than trusted, side by side, the same
+      # contract as the Linux asset.
+      - name: Unpack web build
+        run: |
+          set -euo pipefail
+          cd web-in
+          ls -l
+          test "$(find . -maxdepth 1 -name 'overdraw-web-*.zip' | wc -l)" -eq 1 \
+            || { echo "FAIL: expected exactly one overdraw-web-*.zip in the artifact"; exit 1; }
+          zip="$(find . -maxdepth 1 -name 'overdraw-web-*.zip' | head -1)"
+          sha256sum -c "${zip#./}.sha256"
+          unzip -qo "$zip" -d ../site
+          # Pages serves this directory as the site root: a nested folder here
+          # would 404 the game, so every file index.html loads is checked in
+          # place before anything is uploaded.
+          for f in index.html index.js index.wasm index.pck; do
+            test -s "../site/$f" || { echo "FAIL: $f missing or empty in $zip"; exit 1; }
+          done
+          ls -l ../site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
