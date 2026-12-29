@@ -104,7 +104,9 @@ Pick the number of seats (2–8), how many of them are humans sharing this devic
 **START**. Bots play themselves with a short delay so turns stay readable; "How
 to play" repeats the rules in-game. Local hotseat (pass-and-play) for 2-4
 players: the table shows only the hand of the player whose turn it is and asks
-for a READY press every time the device changes hands.
+for a READY press every time the device changes hands. Optional UI sound cues (a
+menu **Sound** switch, off by default) are synthesised at load, so the game ships
+no audio files.
 
 ### Prebuilt builds
 
