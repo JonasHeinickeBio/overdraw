@@ -89,9 +89,12 @@ is enough). Nothing else to install — the test framework is vendored.
 godot --path .          # or open project.godot in the editor and press F5
 ```
 
-Pick the number of seats (2–8), optionally fill the extra seats with bots, set a
-seed (0 = random) and press **START**. Bots play themselves with a short delay so
-turns stay readable; "How to play" repeats the rules in-game.
+Pick the number of seats (2–8), how many of them are humans sharing this device
+(1 = you against bots, which is the default), set a seed (0 = random) and press
+**START**. Bots play themselves with a short delay so turns stay readable; "How
+to play" repeats the rules in-game. Local hotseat (pass-and-play) for 2-4
+players: the table shows only the hand of the player whose turn it is and asks
+for a READY press every time the device changes hands.
 
 ### CLI (headless)
 

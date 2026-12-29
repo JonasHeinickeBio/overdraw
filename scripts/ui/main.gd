@@ -4,6 +4,11 @@ extends Control
 ##
 ## Local play: one human seat ("You") + bot seats. Bots play themselves
 ## with a short delay so turns are readable.
+##
+## Hotseat (pass-and-play): 2-4 human seats share this device. The table only
+## ever shows the hand of the human whose turn it is, and every change of hands
+## goes through a "Pass to Player N / READY" gate so the next player cannot see
+## the previous one's cards. Bot seats are unaffected and play themselves.
 
 const BG := Color("#1b1e2b")
 const PANEL := Color("#262a3d")
@@ -41,6 +46,16 @@ var log_box: VBoxContainer
 var log_scroll: ScrollContainer
 var last_log_index := 0
 var bot_timer: Timer
+var humans_option: OptionButton
+var pass_label: Label
+var ready_button: Button
+
+# Hotseat model: how many of the seats are played on this device (1 = the
+# single-human table the UI shipped with), which seat's hand is on screen, and
+# whether the next human still has to press READY.
+var humans := 1
+var shown_seat := -1
+var awaiting_ready := false
 
 
 func _ready() -> void:
@@ -90,10 +105,8 @@ func _build_menu() -> void:
 	opts.add_child(_labeled_row("Players", _spin(2, 8, 3)))
 	players_spin = opts.get_child(opts.get_child_count() - 1).get_child(1)
 
-	var bots_row := HBoxContainer.new()
-	bots_row.add_child(_labeled_row("Fill remaining seats with bots", CheckBox.new()))
-	bots_check = bots_row.get_child(0).get_child(1)
-	opts.add_child(bots_row)
+	opts.add_child(_labeled_row("Humans", _humans_option()))
+	humans_option = opts.get_child(opts.get_child_count() - 1).get_child(1)
 
 	opts.add_child(_labeled_row("Seed (0 = random)", _spin(0, 999999, 0)))
 	seed_spin = opts.get_child(opts.get_child_count() - 1).get_child(1)
@@ -113,7 +126,11 @@ func _build_menu() -> void:
 
 var players_spin: SpinBox
 var seed_spin: SpinBox
-var bots_check: CheckBox
+## Retired "fill remaining seats with bots" switch. The Humans OptionButton is
+## what the menu shows now; this control stays out of the layout as the legacy
+## single-human switch, and `scripts/tools/ui_smoke.gd` still presses it before
+## START, so `_on_start` keeps honouring it: pressed means one human seat.
+var bots_check: CheckBox = CheckBox.new()
 
 
 func _spin(min_v: int, max_v: int, val: int) -> SpinBox:
@@ -122,6 +139,16 @@ func _spin(min_v: int, max_v: int, val: int) -> SpinBox:
 	s.max_value = max_v
 	s.value = val
 	return s
+
+
+func _humans_option() -> OptionButton:
+	var o := OptionButton.new()
+	o.add_item("1 (vs bots)")
+	o.add_item("2")
+	o.add_item("3")
+	o.add_item("4")
+	o.select(0)
+	return o
 
 
 func _labeled_row(text: String, ctrl: Control) -> HBoxContainer:
@@ -148,26 +175,37 @@ func _show_rules() -> void:
 func _on_start() -> void:
 	var total := int(players_spin.value)
 	var seed_val := int(seed_spin.value)
-	var names: Array[String] = []
-	names.append("You")
-	# Bot numbers come from a counter, not from the seat index, so the UI labels
-	# its bots "Bot 1..N" exactly like the CLI's `new` does (cli.gd `_cmd_new`).
-	# Seat 0 is always the local player here, so the two spellings agreed by
-	# accident before; tying the label to the count keeps it that way.
-	var bot_number := 0
-	for i in range(1, total):
-		if bots_check.button_pressed:
-			bot_number += 1
-			names.append("Bot %d" % bot_number)
-		else:
-			names.append("Player %d" % (i + 1))
+	# The legacy switch wins over the OptionButton, so the headless smoke driver
+	# (which presses it) always gets the single-human table it asserts on.
+	humans = 1 if bots_check.button_pressed else humans_option.selected + 1
+	humans = clampi(humans, 1, total)
+	shown_seat = -1
+	awaiting_ready = false
 	state = GameState.new()
-	state.start_game(names, seed_val)
+	state.start_game(seat_names(total, humans), seed_val)
 	last_log_index = 0
 	menu.visible = false
 	table.visible = true
 	refresh()
 	_maybe_schedule_bot()
+
+
+## Seat names for a table of `total` seats with `humans` of them played on this
+## device, in pass-and-play order. Pure so tests/test_hotseat_ui.gd can pin it:
+## one human is today's single-player spelling ("You" + bots), two or more are
+## "Player 1..h" and bots fill what is left. Bot numbers are counted, not taken
+## from the seat index, so the labels match the CLI's `new` (cli.gd `_cmd_new`).
+static func seat_names(total: int, humans: int) -> Array[String]:
+	var names: Array[String] = []
+	var h := clampi(humans, 1, total)
+	var bot_number := 0
+	for i in range(total):
+		if i >= h:
+			bot_number += 1
+			names.append("Bot %d" % bot_number)
+		else:
+			names.append("You" if i == 0 and h == 1 else "Player %d" % (i + 1))
+	return names
 
 
 # ---------------------------------------------------------------- table
@@ -214,6 +252,15 @@ func _build_table() -> void:
 	var center := VBoxContainer.new()
 	center.add_theme_constant_override("separation", 8)
 	center_panel.add_child(center)
+
+	# Pass-and-play banner: the biggest line on the table when the device has to
+	# change hands. Hidden outside hotseat, so the single-human table is unchanged.
+	pass_label = Label.new()
+	pass_label.add_theme_font_size_override("font_size", 30)
+	pass_label.modulate = ACCENT
+	pass_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pass_label.visible = false
+	center.add_child(pass_label)
 
 	info_name = Label.new()
 	info_name.add_theme_font_size_override("font_size", 24)
@@ -263,13 +310,17 @@ func _build_table() -> void:
 	table.add_child(buttons)
 	hit_button = _big_button("HIT (draw)", Color("#5bb87a"))
 	stay_button = _big_button("STAY (bank)", Color("#5b8dd9"))
+	ready_button = _big_button("READY", Color("#d98e3d"))
 	next_button = _big_button("NEXT ROUND", ACCENT)
 	next_button.visible = false
+	ready_button.visible = false
 	hit_button.pressed.connect(_on_hit)
 	stay_button.pressed.connect(_on_stay)
+	ready_button.pressed.connect(_on_ready)
 	next_button.pressed.connect(_on_next_round)
 	buttons.add_child(hit_button)
 	buttons.add_child(stay_button)
+	buttons.add_child(ready_button)
 	buttons.add_child(next_button)
 
 
@@ -329,15 +380,19 @@ func make_card_view(c: Card, small := false) -> PanelContainer:
 func refresh() -> void:
 	if state == null:
 		return
+	_sync_ready_gate()
 	round_label.text = "Round %d" % state.round_number
 	deck_label.text = "Deck: %d" % state.deck.size()
 	_sync_log()
 	_rebuild_opponents()
 	_refresh_center()
 	_rebuild_my_row()
+	var gating := _gate_on()
+	pass_label.visible = gating
+	ready_button.visible = gating
 	var human_turn := state.phase == GameState.Phase.TURN and not _is_bot(state.current)
-	hit_button.disabled = not human_turn
-	stay_button.disabled = not human_turn
+	hit_button.disabled = not human_turn or gating
+	stay_button.disabled = not human_turn or gating
 	next_button.visible = state.phase == GameState.Phase.ROUND_END
 	if state.phase == GameState.Phase.GAME_OVER:
 		message_label.text = "*** %s WINS with %d! ***" % [
@@ -348,8 +403,8 @@ func _rebuild_opponents() -> void:
 	for child in opponents_box.get_children():
 		child.queue_free()
 	for i in range(state.players.size()):
-		if i == state.current and state.phase == GameState.Phase.TURN:
-			continue  # current player is shown in the bottom row
+		if i == state.current and i == _hand_seat() and state.phase == GameState.Phase.TURN:
+			continue  # whoever the hand area shows is not repeated in this row
 		var panel := _player_panel(i)
 		opponents_box.add_child(panel)
 
@@ -369,8 +424,10 @@ func _player_panel(i: int) -> PanelContainer:
 	panel.add_child(v)
 	var name_l := Label.new()
 	# Seat 0 is already named "You", so the marker only earns its place when the
-	# seat has a different name — otherwise the panel read "You  (you)".
-	name_l.text = p.name + ("  (you)" if i == 0 and p.name != "You" else "")
+	# seat has a different name — otherwise the panel read "You  (you)". In hotseat
+	# every seat is a local player, so it would single out nobody.
+	var marker := "  (you)" if i == 0 and p.name != "You" and not _hotseat() else ""
+	name_l.text = p.name + marker
 	name_l.add_theme_font_size_override("font_size", 15)
 	v.add_child(name_l)
 	var score_l := Label.new()
@@ -390,8 +447,15 @@ func _player_panel(i: int) -> PanelContainer:
 	v.add_child(status_l)
 	var cards := HBoxContainer.new()
 	cards.add_theme_constant_override("separation", 3)
-	for c in p.round_cards:
-		cards.add_child(make_card_view(c, true))
+	if _hide_hand(i):
+		var hidden := Label.new()
+		hidden.text = "hidden (%d)" % p.round_cards.size()
+		hidden.add_theme_font_size_override("font_size", 12)
+		hidden.modulate = DIM
+		cards.add_child(hidden)
+	else:
+		for c in p.round_cards:
+			cards.add_child(make_card_view(c, true))
 	v.add_child(cards)
 	return panel
 
@@ -408,6 +472,13 @@ func _refresh_center() -> void:
 	var idx := state.current
 	var p := state.players[idx]
 	info_name.text = "%s's turn" % p.name if state.phase == GameState.Phase.TURN else "Round %d" % state.round_number
+	if _gate_on():
+		# Nothing that belongs to the next player is on screen before READY:
+		# their projected score and bust risk are read off their own hidden row.
+		pass_label.text = "Pass to %s — press READY to continue" % p.name
+		info_scores.text = ""
+		risk_label.text = ""
+		return
 	info_scores.text = "Total %d   |   round so far: %d" % [p.total_score, state.projected_score(idx)]
 	risk_label.text = "Bust risk on next draw: %.0f%%" % (state.bust_probability(idx) * 100.0)
 	if state.phase == GameState.Phase.ACTION_PENDING and not _is_bot(idx):
@@ -433,11 +504,40 @@ func _refresh_center() -> void:
 func _rebuild_my_row() -> void:
 	for child in my_box.get_children():
 		child.queue_free()
-	var idx := state.current if state.phase != GameState.Phase.ROUND_END else _last_scorer()
+	var idx := _hand_seat()
+	if idx < 0:
+		if _gate_on():
+			var note := Label.new()
+			note.text = "[ hand hidden — %s has not pressed READY ]" % state.players[state.current].name
+			note.add_theme_font_size_override("font_size", 14)
+			note.modulate = DIM
+			my_box.add_child(note)
+		my_score_label.text = ""
+		return
 	var p := state.players[idx]
 	for c in p.round_cards:
 		my_box.add_child(make_card_view(c))
 	my_score_label.text = "   %s — round %d / total %d" % [p.name, state.projected_score(idx), p.total_score]
+
+
+func _hand_seat() -> int:
+	## Whose cards the hand area shows. Single human: whoever is acting, exactly
+	## as the table always did. Hotseat: only the human holding the device, and
+	## only after READY, so nothing of the last player lingers.
+	if not _hotseat():
+		return state.current if state.phase != GameState.Phase.ROUND_END else _last_scorer()
+	if awaiting_ready:
+		return -1
+	return shown_seat
+
+
+func _hide_hand(i: int) -> bool:
+	## Hotseat privacy for the seat panels: a human sees cards only in the hand
+	## area, so every human seat is drawn face down in this row. Bot hands stay as
+	## open as they always were in this UI.
+	if not _hotseat():
+		return false
+	return not _is_bot(i)
 
 
 func _last_scorer() -> int:
@@ -523,10 +623,55 @@ func _on_next_round() -> void:
 	_maybe_schedule_bot()
 
 
+# ---------------------------------------------------------------- hotseat gate
+
+func _hotseat() -> bool:
+	return humans >= 2
+
+
+func _gate_on() -> bool:
+	## True while a human seat waits for its player to take the device.
+	return _hotseat() and awaiting_ready
+
+
+func _sync_ready_gate() -> void:
+	## Pass-and-play privacy is one rule: the seat on screen changes hands only
+	## through the READY gate. Bots, round ends and game overs need no press, so
+	## they disarm it and leave the hand area empty on their own.
+	if not _hotseat():
+		return
+	var human := _on_the_clock() and not _is_bot(state.current)
+	var target := state.current if human else -1
+	if target == shown_seat:
+		return
+	shown_seat = target
+	awaiting_ready = target >= 0
+
+
+func _on_the_clock() -> bool:
+	## True while some seat is acting: a plain turn, or a drawn Anchor/Squall
+	## waiting for its target (which keeps the clock on the same seat).
+	return state.phase == GameState.Phase.TURN or state.phase == GameState.Phase.ACTION_PENDING
+
+
+func _on_ready() -> void:
+	if not _gate_on():
+		return
+	awaiting_ready = false
+	refresh()
+
+
 # ---------------------------------------------------------------- bots
 
 func _is_bot(i: int) -> bool:
-	return state.players[i].name.begins_with("Bot")
+	return bot_named(state.players[i].name)
+
+
+## The seat-naming contract the whole UI hangs on: a seat is bot-driven exactly
+## when its name carries the "Bot" prefix (see AGENTS.md, Key Facts). Static and
+## pure so tests/test_hotseat_ui.gd can pin it against `seat_names`.
+static func bot_named(name: String) -> bool:
+	return name.begins_with("Bot")
 
 
 func _maybe_schedule_bot() -> void:
