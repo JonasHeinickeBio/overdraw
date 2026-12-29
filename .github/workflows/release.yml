@@ -212,13 +212,12 @@ jobs:
           ls -l dist
           cat "dist/overdraw-web-$ver.zip.sha256"
 
-      # No browser is installed on the runner, so this checks the shipped bytes
-      # instead of a live boot: the checksum verifies side by side (the same
-      # contract as the Linux asset), every file index.html loads is present,
-      # the wasm carries its magic number, and the page really is the
-      # thread-free variant (GODOT_THREADS_ENABLED = false), which is what makes
-      # plain static hosting enough. The real browser boot is proven locally and
-      # again on the published asset; see docs/BUILD.md.
+      # Byte-level gate: the checksum verifies side by side (the same contract as
+      # the Linux asset), every file index.html loads is present, the wasm carries
+      # its magic number, and the page really is the thread-free variant
+      # (GODOT_THREADS_ENABLED = false), which is what makes plain static hosting
+      # enough. That proves the shipped bytes are intact; the step after it proves
+      # a real browser can boot them.
       - name: Smoke test web build
         run: |
           cd dist
@@ -248,6 +247,171 @@ jobs:
             [ "$code" = "200" ] || { echo "FAIL: /$f served as $code"; exit 1; }
           done
           echo "web smoke: checksum verifies, wasm is wasm, all four files serve"
+
+      # Boot gate for the browser build. Installs real Chrome plus the matching
+      # chromedriver, then drives it over the W3C WebDriver HTTP protocol with the
+      # python3 stdlib that ships on the runner (no npm/pip dependency added).
+      - name: Install Chrome and ChromeDriver
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          install-chromedriver: true
+
+      # Serves the unpacked artifact exactly the way a user would — plain static
+      # files on :8060, no special response headers. None are needed: the preset
+      # sets variant/thread_support=false (the byte-level step asserts the page
+      # really is that variant), so the engine never touches SharedArrayBuffer and
+      # therefore never asks for the COOP/COEP cross-origin isolation a threaded
+      # export requires. The probe records crossOriginIsolated to prove it.
+      #
+      # --use-angle=swiftshader --enable-unsafe-swiftshader supplies a software
+      # WebGL2 on a runner with no GPU, which is what this project's
+      # gl_compatibility renderer needs. Markers are the engine's own boot output
+      # and DOM side effects, all of them observed, none guessed (measured with
+      # Chrome for Testing 159.0.8154.112 + its chromedriver against a local 4.3
+      # export of this same project):
+      #   "Godot Engine v4.3.stable.official.<hash> - https://godotengine.org"
+      #   "OpenGL API OpenGL ES 3.0 (WebGL 2.0 ...) - Compatibility - Using Device: ..."
+      #   #status overlay removed (index.html only removes it in the
+      #   #   startGame() resolve handler, so this is the game main loop running)
+      #   canvas width/height attributes, which the untouched shell does not have
+      # --dump-dom cannot be used here: virtual time stops advancing while the
+      # 35 MB wasm compiles, so it always serialises the pre-boot DOM.
+      #
+      # Deliberately NOT asserted: reacting to clicks. That is issue #20 (the web
+      # build draws the hotseat menu but drops mouse input) and is fixed separately.
+      - name: Smoke test web build in headless Chrome
+        env:
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+        run: |
+          set -euo pipefail
+          # The design size comes from the project itself, so bumping
+          # window/size/viewport_* in project.godot cannot rot this gate.
+          dw="$(sed -n 's|^window/size/viewport_width=||p' project.godot)"
+          dh="$(sed -n 's|^window/size/viewport_height=||p' project.godot)"
+          echo "design size from project.godot: ${dw}x${dh}"
+
+          rm -rf dist/chrome-smoke
+          unzip -qo "dist/$WEB_ZIP" -d dist/chrome-smoke
+          test -s dist/chrome-smoke/index.html
+          ( cd dist/chrome-smoke && exec python3 -m http.server 8060 --bind 127.0.0.1 ) \
+            >/tmp/web-server.log 2>&1 &
+          server=$!
+          "$CHROMEDRIVER" --port=9515 >/tmp/chromedriver.log 2>&1 &
+          driver=$!
+          cleanup() { kill "$server" "$driver" 2>/dev/null || true; }
+          trap cleanup EXIT
+
+          # headless "new" reserves ~200px of window height for emulated browser
+          # UI, so ask for more than the design size; the probe then requires the
+          # canvas to have grown to at least the design size.
+          cat > "$RUNNER_TEMP/web_boot_probe.py" <<'PY'
+          import json, os, sys, time, urllib.request
+
+          BASE = "http://127.0.0.1:9515"
+          REPORT = os.path.join(os.environ["RUNNER_TEMP"], "web-boot-report.txt")
+          DESIGN = (int(os.environ.get("DESIGN_W", "1280")), int(os.environ.get("DESIGN_H", "720")))
+          CHROME = os.environ["CHROME"]
+          WIN = f"--window-size={DESIGN[0]},{DESIGN[1] + 200}"
+          lines = []
+
+          def call(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(BASE + path, data=data, method=method,
+                                          headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  raw = resp.read().decode()
+              return json.loads(raw).get("value", {}) if raw else {}
+
+          for _ in range(100):
+              try:
+                  call("GET", "/status")
+                  break
+              except Exception:
+                  time.sleep(0.2)
+          else:
+              sys.exit("FAIL: chromedriver never answered on :9515")
+
+          caps = {"browserName": "chrome", "pageLoadStrategy": "normal",
+                  "goog:loggingPrefs": {"browser": "ALL"},
+                  "goog:chromeOptions": {"binary": CHROME, "args": [
+                      "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+                      "--disable-gpu", "--use-angle=swiftshader",
+                      "--enable-unsafe-swiftshader", WIN]}}
+          sid = call("POST", "/session", {"capabilities": {"alwaysMatch": caps}})["sessionId"]
+
+          def js(script):
+              return call("POST", f"/session/{sid}/execute/sync", {"script": script, "args": []})
+
+          try:
+              call("POST", f"/session/{sid}/url", {"url": "http://127.0.0.1:8060/index.html"})
+              deadline = time.time() + 120
+              while time.time() < deadline:
+                  # Reading the log drains it, so accumulate every poll.
+                  for e in call("POST", f"/session/{sid}/log", {"type": "browser"}):
+                      lines.append(e.get("message", "").strip())
+                  geo = js("const c = document.querySelector('canvas');"
+                           "return [c && c.getAttribute('width'), c && c.getAttribute('height'),"
+                           " document.getElementById('status') === null];")
+                  aw, ah, overlay_gone = geo[0], geo[1], geo[2]
+                  if aw and ah and overlay_gone:
+                      w, h = int(aw), int(ah)
+                      if w >= DESIGN[0] and h >= DESIGN[1]:
+                          raw = js("return [innerWidth + 'x' + innerHeight, window.crossOriginIsolated,"
+                                   " 'SharedArrayBuffer' in window];")
+                          # Lower-case the booleans: the marker greps below match
+                          # them literally, and str(False) is "False".
+                          coi = str(raw[1]).lower()
+                          sab = str(raw[2]).lower()
+                          lines.append(f"CANVAS width={w} height={h} viewport={raw[0]}")
+                          lines.append(f"ISOLATION crossOriginIsolated={coi} SharedArrayBuffer={sab}")
+                          open(REPORT, "w").write("\n".join(lines) + "\n")
+                          print(f"booted in {120 - int(deadline - time.time())}s "
+                                f"(canvas {w}x{h}, viewport {raw[0]}, "
+                                f"crossOriginIsolated={coi})")
+                          break
+                  time.sleep(1)
+              else:
+                  open(REPORT, "w").write("\n".join(lines) + "\n")
+                  sys.exit(f"FAIL: boot never completed in 120s — last canvas attrs "
+                           f"{aw}x{ah}, overlay removed {overlay_gone}")
+          finally:
+              try:
+                  call("DELETE", f"/session/{sid}", None)
+              except Exception:
+                  pass
+          PY
+
+          for _ in $(seq 1 50); do
+            curl -sf -o /dev/null http://127.0.0.1:8060/index.html && break
+            sleep 0.2
+          done
+          curl -sf -o /dev/null http://127.0.0.1:8060/index.html \
+            || { echo "FAIL: static server never came up on :8060"; tail -20 /tmp/web-server.log; exit 1; }
+          "$CHROME" --version
+          if ! DESIGN_W="$dw" DESIGN_H="$dh" python3 "$RUNNER_TEMP/web_boot_probe.py"; then
+            # Whatever the page did print is the diagnosis — show it before failing.
+            echo "--- console output collected before the failure ---"
+            cat "$RUNNER_TEMP/web-boot-report.txt" 2>/dev/null || true
+            echo "--- chromedriver log (tail) ---"
+            tail -5 /tmp/chromedriver.log || true
+            exit 1
+          fi
+
+          echo "--- engine console + DOM evidence (from the served build) ---"
+          cat "$RUNNER_TEMP/web-boot-report.txt"
+          echo "--- marker gate (each grep prints the line it matched) ---"
+          report="$RUNNER_TEMP/web-boot-report.txt"
+          grep -e "Godot Engine v${GODOT_VERSION}\." "$report" \
+            || { echo "FAIL: engine banner never printed — the wasm did not run"; exit 1; }
+          grep -e "Compatibility - Using Device" "$report" \
+            || { echo "FAIL: Compatibility renderer never named a GL device — no WebGL context"; exit 1; }
+          grep -e "^CANVAS width=" "$report" \
+            || { echo "FAIL: canvas never carried engine-assigned size attributes"; exit 1; }
+          grep -e "^ISOLATION crossOriginIsolated=false" "$report" \
+            || { echo "FAIL: page demanded cross-origin isolation (thread support leaked back in?)"; exit 1; }
+          echo "chrome smoke: served build boots in headless Chrome, engine + Compatibility WebGL2 come up, loading overlay removed"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
