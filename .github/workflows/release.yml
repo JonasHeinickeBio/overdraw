@@ -106,17 +106,26 @@ jobs:
           godot --headless --path . --export-release "$PRESET" "$OUT"
           chmod +x "$OUT"
           ls -l build
-          sha256sum "$OUT" | tee "${OUT}.sha256"
+          # Checksum against the bare filename: the artifact and the release
+          # assets both unpack the two files side by side, so this is what makes
+          # `sha256sum -c overdraw.x86_64.sha256` work for whoever downloads it
+          # (with a "build/" prefix in the file, -c can't find the binary).
+          base="${OUT##*/}"
+          ( cd "${OUT%/*}" && sha256sum "$base" > "$base.sha256" )
+          cat "$OUT.sha256"
 
       # Not shippable unless it runs: the binary is fully self-contained
       # (embed_pck) and only needs libc, so this works with no display server.
       # The second command drives real game logic through the exported CLI.
+      # cd build/ first, because that is the layout a downloader gets: the
+      # checksum must verify against the binary sitting next to it.
       - name: Smoke test
         run: |
           cd build
+          sha256sum -c overdraw.x86_64.sha256
           ./overdraw.x86_64 --headless --quit-after 5
           ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd "new 1 2 42" status | grep -q "Round 1"
-          echo "smoke: exported binary boots and plays"
+          echo "smoke: checksum verifies, exported binary boots and plays"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
