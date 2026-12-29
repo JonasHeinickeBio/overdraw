@@ -204,6 +204,29 @@ func test_json_only_eats_on_or_off() -> void:
 		["new 1 2 7", "json", "status", "hit"], "the whole one-shot form")
 
 
+# ---------------------------------------------------------------- sim export argument
+
+func test_sim_takes_an_optional_trailing_export_word() -> void:
+	## `sim` has three integer slots plus one optional export word (see
+	## EXPORT_WORDS), so an unquoted `cmd sim 5 3 7 csv` is one command and the
+	## format is its 4th argument — the same words `_cmd_sim` reads in the REPL.
+	assert_eq(_split(["sim", "5", "3", "7", "csv"]), ["sim 5 3 7 csv"])
+	assert_eq(_split(["sim", "5", "3", "7", "jsonl"]), ["sim 5 3 7 jsonl"])
+	assert_eq(_split(["sim 5 3 7 csv"]), ["sim 5 3 7 csv"],
+		"a quoted whole line groups the same way")
+	assert_eq(_split(["sim", "3", "csv"]), ["sim 3 csv"],
+		"the export word fills the trailing slot even without all the integers")
+
+
+func test_sim_export_slot_does_not_swallow_the_next_command() -> void:
+	## Only csv/jsonl continue `sim`; a real command word still starts the next
+	## command once the format has been given (or is absent), so sessions chain.
+	assert_eq(_split(["sim", "3", "3", "7", "csv", "status"]),
+		["sim 3 3 7 csv", "status"])
+	assert_eq(_split(["sim", "3", "hit"]), ["sim 3", "hit"],
+		"unchanged: a command word is not an export format")
+
+
 # ---------------------------------------------------------------- invariants
 
 func test_the_two_splitting_steps_agree_on_every_command_line() -> void:
