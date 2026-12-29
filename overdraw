@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Launch the headless Overdraw CLI (res://scripts/cli/cli.gd).
+#
+#   ./overdraw                          # interactive REPL (terminal or pipe)
+#   ./overdraw cmd "new 1 2 42" status  # one-shot: each argument is one command
+#   GODOT=/path/to/godot ./overdraw     # use a specific Godot 4.3+ binary
+#
+# Everything after "--" goes to OS.get_cmdline_user_args(), which is what the
+# CLI script reads. Dropping the "--" makes Godot try to parse our commands as
+# engine flags.
+set -euo pipefail
+
+# Resolve this script's directory (following symlinks), so the wrapper works
+# from any cwd and the project path is always the repo root.
+SELF="${BASH_SOURCE[0]}"
+if RESOLVED="$(readlink -f -- "$SELF" 2>/dev/null)" && [ -n "$RESOLVED" ]; then
+	SELF="$RESOLVED"
+fi
+ROOT="$(cd -- "$(dirname -- "$SELF")" && pwd)"
+
+# Godot binary: $GODOT wins, then godot, then godot4 on PATH.
+BIN="${GODOT:-}"
+if [ -z "$BIN" ]; then
+	for candidate in godot godot4; do
+		if FOUND="$(command -v "$candidate" 2>/dev/null)"; then
+			BIN="$FOUND"
+			break
+		fi
+	done
+fi
+
+if [ -z "$BIN" ]; then
+	cat >&2 <<-EOF
+		overdraw: no Godot binary found.
+		  Install Godot 4.3+ and either put it on your PATH as 'godot' (or 'godot4'),
+		  or point at it explicitly:
+		      GODOT=/path/to/Godot_v4.3-stable_linux.x86_64 ./overdraw
+	EOF
+	exit 1
+fi
+
+if [ ! -x "$BIN" ]; then
+	echo "overdraw: '$BIN' is not an executable — check GODOT." >&2
+	exit 1
+fi
+
+exec "$BIN" --headless --path "$ROOT" -s res://scripts/cli/cli.gd -- "$@"
