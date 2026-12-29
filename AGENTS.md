@@ -211,12 +211,17 @@ Rules of thumb:
 - **The CLI only sees arguments after `--`.** `overdraw` passes them correctly;
   if you call `godot -s res://scripts/cli/cli.gd` by hand, put user args after
   `--` or they are parsed as engine flags. In `cmd` mode the arguments are
-  flattened and re-grouped by command arity (`ARG_MAX` and `NUMERIC_ARGS` in
-  `cli.gd`), so quoting carries no meaning: `cmd "new 1 2 42" "hit"`,
-  `cmd "new 1 2 42 hit"` and `cmd new 1 2 42 hit` all run the same two commands,
-  and an argument that is also a command word survives (`action drop` is one
-  command). Each `cmd` run is a fresh process, so state does not carry over
-  between invocations.
+  flattened and re-grouped by command arity (`ARG_MAX`, narrowed by
+  `NUMERIC_ARGS` and `ARG_WORDS` in `cli.gd`), so the *shell's* quoting carries no
+  meaning: `cmd "new 1 2 42" "hit"`, `cmd "new 1 2 42 hit"` and
+  `cmd new 1 2 42 hit` all run the same two commands, and an argument that is
+  also a command word survives (`action drop` is one command). A slot that only
+  accepts `on`/`off` (`json`) is why a bare `json` in the middle of a `cmd` line
+  does not eat the command after it. What does carry meaning is a double-quoted
+  span *inside* a line: `split_words` makes it one argument, so
+  `action "Bot 2"` reaches the seat called `Bot 2`; unquoted, a name is one word.
+  Each `cmd` run is a fresh process, so state does not carry over between
+  invocations.
 - **The CLI cannot read a live terminal.** Godot's `FileAccess` opens regular
   files only, so `/dev/stdin` works with `./overdraw < cmds.txt`, and a *pipe*
   (`printf ... | ./overdraw`) is drained by `/bin/cat` in one go. Typing by hand
