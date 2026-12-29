@@ -1,0 +1,34 @@
+# Pre-commit hooks for Overdraw (Godot 4.3 / GDScript).
+#
+# Install once:   pre-commit install
+# Run on demand:  pre-commit run --all-files
+#
+# No Python lives in this repo, so there is no ruff/mypy/black here. The GDScript
+# gate is tools/check.sh (import + parse + GUT); it needs a Godot 4.3+ binary,
+# found via $GODOT or `godot`/`godot4` on PATH, and prints what to set when it is
+# missing. CI runs the same script.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      # Vendored GUT stays byte-identical to upstream: the mutating hooks skip addons/.
+      - id: trailing-whitespace
+        exclude: ^addons/
+      - id: end-of-file-fixer
+        exclude: ^addons/
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: overdraw-syntax-check
+        name: overdraw GDScript gate (tools/check.sh)
+        language: system
+        entry: tools/check.sh
+        pass_filenames: false
+        files: \.gd$
