@@ -1,0 +1,30 @@
+# --- Godot / engine artifacts ---
+.godot/
+*.translation
+export_presets.cfg
+
+# --- Build / export output ---
+build/
+dist/
+export/
+
+# --- Secrets (see .env.example) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- direnv ---
+.direnv/
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
