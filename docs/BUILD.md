@@ -100,9 +100,11 @@ only packages. `_build_table()` ends with `table = margin`, so `_ready()`'s
 `table.visible = false` hides the inner `MarginContainer` and leaves the **outer**
 full-screen `VBoxContainer` (root child index 2, so it is picked above the menu)
 visible. `Viewport::_gui_find_control_at_pos` returns the first control that is
-visible, contains the point and is not `MOUSE_FILTER_IGNORE` — a bare
-`VBoxContainer` is `MOUSE_FILTER_STOP` by default, so that container wins every
-pick and no menu control ever sees an event. Measured in the browser: a click
+visible, contains the point and is not `MOUSE_FILTER_IGNORE`. A `Container`
+defaults to `MOUSE_FILTER_PASS` ("all containers should let mouse events pass by
+default" — but PASS still counts as the hit control; only IGNORE is skipped), so
+that full-rect container wins every pick and no menu control ever sees an event.
+Measured in the browser: a click
 inside START's own rect leaves the hover empty and the canvas unchanged; adding
 one line — `(table.get_parent() as Control).mouse_filter = MOUSE_FILTER_IGNORE`
 in `_ready()` — makes START, HIT and STAY work through real mouse events. The
