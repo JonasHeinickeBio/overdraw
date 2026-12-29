@@ -150,9 +150,15 @@ func _on_start() -> void:
 	var seed_val := int(seed_spin.value)
 	var names: Array[String] = []
 	names.append("You")
+	# Bot numbers come from a counter, not from the seat index, so the UI labels
+	# its bots "Bot 1..N" exactly like the CLI's `new` does (cli.gd `_cmd_new`).
+	# Seat 0 is always the local player here, so the two spellings agreed by
+	# accident before; tying the label to the count keeps it that way.
+	var bot_number := 0
 	for i in range(1, total):
 		if bots_check.button_pressed:
-			names.append("Bot %d" % i)
+			bot_number += 1
+			names.append("Bot %d" % bot_number)
 		else:
 			names.append("Player %d" % (i + 1))
 	state = GameState.new()
@@ -362,7 +368,9 @@ func _player_panel(i: int) -> PanelContainer:
 	v.add_theme_constant_override("separation", 4)
 	panel.add_child(v)
 	var name_l := Label.new()
-	name_l.text = p.name + ("  (you)" if i == 0 else "")
+	# Seat 0 is already named "You", so the marker only earns its place when the
+	# seat has a different name — otherwise the panel read "You  (you)".
+	name_l.text = p.name + ("  (you)" if i == 0 and p.name != "You" else "")
 	name_l.add_theme_font_size_override("font_size", 15)
 	v.add_child(name_l)
 	var score_l := Label.new()
