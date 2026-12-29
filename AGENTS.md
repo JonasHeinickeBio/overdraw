@@ -76,7 +76,9 @@ scripts/core/   pure rules engine — all RefCounted, no Node, no signals, no au
 scripts/cli/    headless frontend (SceneTree script, stdin session + one-shot `cmd` mode)
 scripts/ui/     Godot frontend (Control script that builds its own scene tree in code;
                 scenes/main.tscn is a one-node shell on purpose)
-scripts/tools/  gate-only helpers, not gameplay code (ui_smoke.gd drives the UI headlessly)
+scripts/tools/  dev/gate helpers, not gameplay code (ui_smoke.gd drives the UI
+                  headlessly; capture_shots.gd re-renders the README screenshots,
+                  which needs a display — see Common Pitfalls)
 tests/          GUT test scripts
 tools/check.sh  the quality gate (import, parse, GUT, headless GUI smoke)
 overdraw        bash wrapper around `godot --headless -s res://scripts/cli/cli.gd --`
@@ -121,14 +123,26 @@ Gate: `tools/check.sh` — five stages, non-zero on the first failure:
 (`--headless --quit-after 20`, the real main scene) → **headless UI drive**
 (`-s res://scripts/tools/ui_smoke.gd`).
 
-GUT only reaches `scripts/core`, so the last two stages are the only automated
-coverage for `scripts/ui/main.gd`. They cannot trust the exit code: Godot exits
-**0** even when a script threw at runtime (measured on 4.3.stable), so
-`tools/check.sh` also greps the run's output for `ERROR:`, `SCRIPT ERROR` and
-`Parse Error`, and wraps both runs in `timeout` because a script error that skips
-a SceneTree script's `quit()` leaves the engine running forever.
+GUT no longer stops at `scripts/core`: `tests/test_hotseat_ui.gd` preloads
+`scripts/ui/main.gd` and pins its static seat functions, and
+`tests/test_ui_picking.gd` instantiates `scenes/main.tscn` and clicks it for
+real (see below). The last two stages still earn their place: they run the real
+main scene as the engine's own `main_scene`, and drive the whole handler
+sequence in one process, which no GUT script does.
 
-The one accepted exception is the engine's own exit-time resource-leak report,
+No stage can trust the exit code alone: Godot exits **0** even when a script threw
+at runtime (measured on 4.3.stable). So stage 3 tees the GUT run to a log and fails
+on any `SCRIPT ERROR`, `USER ERROR` or `Parse Error` line, with no allowlist — the
+pinned 4.3 + vendored GUT 9.4.0 baseline logs zero of them, while GUT 9.4.0 on
+Godot 4.6+ logs one from `addons/gut/gut_loader.gd:35` and still exits 0 (see
+`docs/BUILD.md`). The tee is only for that grep: the run still streams, so stage 3
+prints GUT's own summary. The last two stages grep their output for `ERROR:`,
+`SCRIPT ERROR` and `Parse Error` as well, and both run under `timeout` because a
+script error that skips a SceneTree script's `quit()` leaves the engine running
+forever.
+
+The one accepted exception, in those two GUI stages, is the engine's own exit-time
+resource-leak report,
 `ERROR: N RID allocations of type … were leaked at exit.` — a clean boot of this
 project prints exactly three such lines (dummy renderer textures, shaped text
 data, fonts). They come from the headless teardown, not from Overdraw, so the
@@ -140,9 +154,20 @@ really printed, run the stage by hand (see Quick Start).
 names it produces), "How to play", HIT, STAY, NEXT ROUND, an Anchor target, a
 Squall drop, and the bot timer's callback, on a fixed seed and with the deck
 stacked where a specific card is needed. It prints `UI_SMOKE_OK` plus a check
-count, or `UI_SMOKE_FAIL: <what>` and exit 1. Keep it in sync when you rename a
-UI handler — it calls those handlers by name on purpose, so that it tests the
-same code a click does.
+count (34 checks at this revision), or `UI_SMOKE_FAIL: <what>` and exit 1. Keep
+it in sync when you rename a UI handler — it calls those handlers by name on
+purpose, because that is what lets one headless run cover the whole table. What
+it does *not* do is deliver a click: driving handlers directly never asks
+whether the on-screen control would have received the event, which is exactly
+how #20 shipped. So it also asserts the layer toggles at their own roots
+(`menu.visible`, `table_root.visible`, the inner `table` visible in the tree),
+and reads the live opponents row (`_opponents_listed()`) in both TURN and
+ACTION_PENDING — the gate for the acting seat being drawn twice. Real mouse
+picking lives in `tests/test_ui_picking.gd`: five tests that resize the headless
+Window to 1280x720, instantiate the main scene, and push `InputEventMouseButton`
+press+release through `get_tree().root.push_input`, so the engine's own hit-test
+decides — including a negative control that rebuilds the broken tree and asserts
+the click lands nowhere.
 
 GUT discovers files matching **`test_*.gd`** under `res://tests` (prefix `test_`,
 suffix `.gd`) — anything else is never collected, so `tests/card_test.gd` will
@@ -328,7 +353,12 @@ Rules of thumb:
   `Xvfb :78 -screen 0 1280x720x24 &` then `DISPLAY=:78 godot --path . -s
   res://scripts/tools/capture_shots.gd` (`Xvfb` is not on `PATH` here; a working
   copy sits in the kf6-core24 snap, and on this box `xvfb-run` exported `DISPLAY`
-  but left Godot unable to connect to it, so start the server by hand).
+  but left Godot unable to connect to it, so start the server by hand). Start it on
+  a display nobody holds: a leftover `/tmp/.78-lock` makes the new server die with
+  "Server is already active for display 78", and the owner may be another worker's
+  live Xvfb, so pick the next free number instead of killing it. Kill your own when
+  done, by the PID you recorded from `$!` — never `pkill -f "Xvfb :78"`, whose
+  pattern also matches the shell that runs it.
 
 ## Documentation
 
@@ -341,7 +371,13 @@ Rules of thumb:
   generated, never committed).
 - **docs/images/** — the README screenshots. `.gdignore` keeps them out of the
   import pass and the exported build; `scripts/tools/capture_shots.gd` regenerates
-  them, which needs a display (see Common Pitfalls).
+  them, which needs a display (see Common Pitfalls). It writes `$SHOTS_OUT`
+  (default `/tmp/opencode/shots/out`) as `1_menu.png` … `5_hotseat_ready.png` and
+  prints `SHOTS_OK`, or `SHOTS_FAIL: <what>` when a table row has no height, rows
+  overlap, or a frame came back with no pixels; commit them here renamed
+  `01-main-menu.png` … `05-hotseat-ready.png`, the names the README links. At a
+  given revision the capture is byte-stable across runs, so a re-capture that only
+  fixed one defect should leave the other four `cmp`-identical to what is committed.
 - **AGENTS.md** (this file) — canonical for agents. Update it when commands,
   layout, versions or the gate change.
 - **CLAUDE.md** — must stay exactly `@AGENTS.md`. Never duplicate content there;
@@ -352,13 +388,15 @@ Rules of thumb:
 MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
 headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
-READY gate), a GUT suite (130 tests / 4713 asserts at this revision —
-`tools/check.sh` stage 3 prints the live count, and it grows with every PR), a
-GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
+READY gate), a GUT suite (135 tests / 4751 asserts across 10 scripts at this
+revision — `tools/check.sh` stage 3 prints the live count, and it grows with
+every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
 `scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
 runnable by hand via `workflow_dispatch`), a tagged release workflow exporting both
-a Linux x86_64 binary and a WebAssembly build (`.github/workflows/release.yml`,
-`v0.1.0` shipped the Linux one), the full rulebook (`docs/RULES.md`) and real
+a Linux x86_64 binary and a WebAssembly build (`.github/workflows/release.yml`):
+`v0.1.0` shipped the Linux binary, `v0.1.1` added the Web build, and **`v0.1.2`**
+(current, both assets with sha256 sidecars) fixed the swallowed menu clicks of
+issue #20; the full rulebook (`docs/RULES.md`) and real
 gameplay screenshots in the README.
 Known gaps: single-device local play only (no networking), placeholder art, and no
 pixel check in CI — the GUI smoke presses handlers without looking at the screen,
