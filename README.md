@@ -119,6 +119,7 @@ trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
 | `autoall` | | Bot-play everything, your seats included, rounds advancing automatically, until a winner. |
 | `sim <games> <bots> [seed]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. |
 | `log [n]` | | Print the last `n` engine log lines (default 15, the engine keeps the last 500). |
+| `json [on\|off]` | | Toggle machine-readable output. With it on, every game command also prints one compact JSON object — `{"cmd", "ok", "error", "state"}` — on its own line, after its human output. Bare `json` flips it; off by default. |
 | `help` | | The command list. |
 | `quit` | `q`, `exit` | Leave the session. |
 
@@ -152,6 +153,53 @@ contract. Every state-changing command prints one outcome line plus a `->` turn
 prompt naming the next actor, its projected round score and its bust
 probability, and `status` always lists every seat with `>>` marking the actor —
 enough for an agent to play without re-implementing the rules.
+
+### Machine-readable output (`json`)
+
+Agents should not have to parse prose. `json on` makes every game command print
+one extra line, after its human output: a single-line JSON object
+`{"cmd", "ok", "error", "state"}`. `state` is a full machine view of the game
+(phase, round, deck size and, for every seat, its scores, flags and cards);
+`ok` is `false` with `error` set when the command was a no-op (no game, wrong
+phase, bad target). Read the **last** JSON line of stdout for the state after
+your last command. Bare `json` toggles it and `json off` turns it back off.
+
+```bash
+$ ./overdraw cmd "new 1 1 7 json on status"
+Game started: Human 1, Bot 1
+  -> Human 1's turn (total 0, round 1, bust risk 0%)
+JSON output: on
+--- Round 1 | phase: TURN | deck: 92 left ---
+>> [0] Human 1   total=0    in play    round=[1]
+   [1] Bot 1     total=0    in play    round=[11]
+{"cmd":"status","error":null,"ok":true,"state":{…}}
+```
+
+The line above is truncated for reading; expanded (and exactly as the CLI emits
+it, minus the wrapping), that `state` is:
+
+```json
+{
+  "cmd": "status", "ok": true, "error": null,
+  "state": {
+    "phase": "TURN", "round_number": 1, "deck_size": 92, "current": 0, "winner": -1,
+    "players": [
+      { "name": "Human 1", "total_score": 0, "active": true, "banked": false,
+        "busted": false, "parachute_held": false, "overdraw": false,
+        "round_base": 1, "round_score": 1, "projected_score": 1, "bust_probability": 0,
+        "round_cards": [ { "kind": "number", "value": 1, "display": "1" } ] },
+      { "name": "Bot 1", "total_score": 0, "active": true, "banked": false,
+        "busted": false, "parachute_held": false, "overdraw": false,
+        "round_base": 11, "round_score": 11, "projected_score": 11,
+        "bust_probability": 0.108695652173913,
+        "round_cards": [ { "kind": "number", "value": 11, "display": "11" } ] }
+    ]
+  }
+}
+```
+
+On stdout the whole object is one line. `state` is `null` before the first `new`.
+
 ---
 
 ## Testing

@@ -2,7 +2,9 @@
 # Launch the headless Overdraw CLI (res://scripts/cli/cli.gd).
 #
 #   ./overdraw                          # interactive REPL (terminal or pipe)
-#   ./overdraw cmd "new 1 2 42" status  # one-shot: each argument is one command
+#   ./overdraw cmd "new 1 2 42" status  # one-shot: run these commands, then exit
+#   ./overdraw cmd new 1 2 42 status    # same commands unquoted: words are
+#                                       # re-grouped by each command's arity
 #   GODOT=/path/to/godot ./overdraw     # use a specific Godot 4.3+ binary
 #
 # Everything after "--" goes to OS.get_cmdline_user_args(), which is what the

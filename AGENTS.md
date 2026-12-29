@@ -195,6 +195,20 @@ Rules of thumb:
   print that case, so keep any new caller null-safe.
 - **Never seed with 0** in tests or in a bug report you want reproduced — 0 means
   "random from the clock".
+- **`sim` derives one seed base, then `base + game`.** Passing `0` straight to
+  `start_game` per game made the engine reseed from the wall clock once per game,
+  so every game in a sub-second run shared one seed and reported identical results
+  (e.g. `20-0-0`). `_cmd_sim` now picks `seed` (or the clock when `seed == 0`)
+  *once* and offsets it per game, so `sim N bots 0` varies between games while a
+  non-zero seed stays reproducible.
+- **`json` mode is a pure read, not a second engine.** `scripts/cli/report.gd`
+  (`CliReport.snapshot`) turns a `GameState` into a JSON-safe Dictionary
+  (dict/array/string/int/float/bool only, never an `Object`) and mutates nothing.
+  `cli.gd` prints one compact `JSON.stringify` line per game command
+  (`JSON_COMMANDS`) *after* its human output, so prose stays byte-identical when
+  off; agents read the last JSON line. New game commands go in `JSON_COMMANDS`;
+  meta commands (`help`, `json`, `sim`, quit) never emit. Keep `snapshot` side-
+  effect free and add any new field as JSON-safe data only.
 - **GUT is vendored.** Update it by replacing the contents of `addons/gut/`, not
   by adding a submodule. Version must match the engine, or the addon fails to
   load and every test run dies before your tests:
