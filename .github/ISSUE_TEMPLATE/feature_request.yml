@@ -1,0 +1,79 @@
+name: Feature request
+description: A new card, rule, bot, CLI command, or improvement to how Overdraw works.
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Overdraw is a small, self-contained game: a push-your-luck card game where
+        you collect unique numbers and the first seat to 200 wins. The best requests
+        make that game better rather than bigger — say what the player *does*, not
+        just what gets added.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem, or the itch
+      description: What is missing, awkward, or unfair right now? A concrete moment counts more than a category.
+      placeholder: |
+        When two bots both stall on 197 the game can run past 40 turns with no
+        way for a human to tell what is about to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like to happen
+      description: The behaviour you want, described precisely enough to write a test against.
+      placeholder: |
+        After N consecutive turns with no bank, force the leading seat to draw
+        and publish the reason in `status`.
+    validations:
+      required: true
+  - type: textarea
+    id: rules-impact
+    attributes:
+      label: Effect on the rules engine
+      description: |
+        Does this touch win conditions, scoring, deck composition, turn order, or
+        the bots? If it changes a rule, say how the existing GUT tests would move,
+        or whether the change should be opt-in.
+      placeholder: Optional — leave blank if it is UI or tooling only.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Which part of the project
+      multiple: true
+      options:
+        - Rules engine (scripts/)
+        - Cards / deck / scoring
+        - Bots / AI
+        - Headless CLI (./overdraw)
+        - Godot GUI
+        - Tests / test tooling
+        - CI, pre-commit, or docs
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Other ways to get the same result, and why they lose.
+      placeholder: Optional.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched open and closed issues for a similar request
+          required: true
+        - label: I can imagine a test that would pass once this works
+          required: false
+  - type: textarea
+    id: contribution
+    attributes:
+      label: Would you want to build it
+      description: Not required at all — just useful for coordinating who takes what.
+      placeholder: |
+        Happy to take this. I'd start in scripts/ and add GUT coverage for the new
+        win path.

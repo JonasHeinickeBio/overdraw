@@ -1,0 +1,107 @@
+name: Bug report
+description: Something in Overdraw does the wrong thing — engine rules, CLI, GUI, or a test.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. Reproducing Overdraw is usually one command, so please
+        include it exactly as you ran it — that is the difference between a guess
+        and a fix.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the bug in a sentence or two.
+      placeholder: A seat that banks on the same turn it busts still scores.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: |
+        The smallest sequence that shows it, as a single command. Use a non-zero
+        seed — `new <players> <seed>` with seed `0` takes the clock and cannot be
+        reproduced. Piping commands keeps the whole game in the ticket, e.g.
+        `printf 'new 1 2 42\nhit\nstatus\n' | ./overdraw`
+      value: |
+        1.
+        2.
+        3.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+      description: Which rule or behaviour in the docs/code says it should work another way.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output, error, or stack trace
+      description: Anything the game printed. `tools/check.sh` output if the gate is red.
+      render: shell
+      placeholder: |
+        PASS: 118 script files parse cleanly
+        FAIL: GUT tests
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it show up
+      description: You can pick more than one if the bug appears in several places.
+      multiple: true
+      options:
+        - Rules engine (scripts/)
+        - Headless CLI (./overdraw)
+        - Godot GUI
+        - Tests / test tooling
+        - CI, pre-commit, or docs
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Godot version
+      description: The project targets 4.3 (`config/features` in project.godot).
+      options:
+        - "4.3 (project target)"
+        - 4.x other — say which below
+        - Not running Godot myself (CLI only / CI)
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - Windows
+        - macOS
+        - GitHub Actions (ubuntu-latest)
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I ran `tools/check.sh` on the latest `main` and the problem is still there
+          required: true
+        - label: I searched open and closed issues for this bug
+          required: true
+        - label: On a fresh clone I ran the one-time import first (`godot --headless --editor --quit --path .`)
+          required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Logs, a screenshot of the GUI, or what you think is going on.
+      placeholder: Optional.
