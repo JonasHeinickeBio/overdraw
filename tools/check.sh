@@ -13,6 +13,17 @@
 #                   exits 0, so it is not a gate by itself; --check-only exits
 #                   non-zero on a parse error.
 #   3. tests        GUT (vendored in addons/gut) over res://tests.
+#   4. GUI boot     godot --headless --quit-after 20 runs the real main scene:
+#                   scenes/main.tscn plus the whole programmatic UI in
+#                   scripts/ui/main.gd. Nothing else here touches that code.
+#   5. UI drive     scripts/tools/ui_smoke.gd instantiates the same scene and
+#                   calls the handlers the buttons are wired to (START, HIT,
+#                   STAY, NEXT ROUND, action target, bot timer).
+#
+# Steps 4 and 5 gate on stderr, not just the exit code, because Godot exits 0
+# even when a script blew up at runtime (proved below) — and they run under a
+# timeout, because a script error that stops a SceneTree script before its
+# quit() call leaves the engine running forever.
 #
 # Usage: tools/check.sh    (run it from anywhere; paths resolve themselves)
 #        GODOT=/path/to/godot tools/check.sh
@@ -48,11 +59,11 @@ fi
 echo "== Godot: $BIN ($("$BIN" --version 2>/dev/null || echo 'unknown version'))"
 
 echo
-echo "==> [1/3] Project import (compile + class_name cache)"
+echo "==> [1/5] Project import (compile + class_name cache)"
 "$BIN" --headless --editor --quit --path "$ROOT"
 
 echo
-echo "==> [2/3] GDScript parse check (--check-only, per file)"
+echo "==> [2/5] GDScript parse check (--check-only, per file)"
 parse_fail=0
 checked=0
 while IFS= read -r -d '' file; do
@@ -75,7 +86,7 @@ fi
 echo "PASS: $checked script files parse cleanly"
 
 echo
-echo "==> [3/3] GUT tests"
+echo "==> [3/5] GUT tests"
 if [ ! -f "$ROOT/addons/gut/gut_cmdln.gd" ]; then
 	echo "FAIL: GUT is not vendored at addons/gut/ — tests cannot run." >&2
 	exit 1
@@ -92,5 +103,99 @@ else
 	exit 1
 fi
 
+# ------------------------------------------------------------ GUI smoke (4/5)
+#
+# GUT only exercises scripts/core: the whole GUI layer (scripts/ui/main.gd, which
+# builds every control in code from scenes/main.tscn) had no automated check at
+# all. These two steps boot it headlessly.
+#
+# Known-clean baseline — what an *error-free* run prints on stderr here, from
+# Godot 4.3.stable on this machine (byte-identical across runs of a step; the
+# leading counts differ between the two steps because they track the UI built):
+#
+#   ERROR: 2 RID allocations of type 'PN13RendererDummy14TextureStorage12DummyTextureE' were leaked at exit.
+#   ERROR: 1 RID allocations of type 'PN18TextServerAdvanced22ShapedTextDataAdvancedE' were leaked at exit.
+#   ERROR: 1 RID allocations of type 'PN18TextServerAdvanced12FontAdvancedE' were leaked at exit.
+#   WARNING: 1 RID of type "CanvasItem" was leaked.
+#   WARNING: ObjectDB instances leaked at exit (run with --verbose for details).
+#
+# All five come from the engine's own teardown at exit (the dummy renderer/text
+# server of a headless run counting the resources they allocated for our labels),
+# not from Overdraw code: they appear on a bare boot of the project, they appear
+# with the game logic never touched, and their wording is the engine's. Only the
+# first three can trip the error grep below, so the filter is exactly that shape
+# and nothing else — every other ERROR:, SCRIPT ERROR or Parse Error line fails
+# the gate. The RID *count* is not asserted (it tracks how many card panels the
+# UI drew, so it would change with the smoke's own script), but it is echoed on
+# the PASS line so a jump is visible in the CI log.
+#
+# The exit code alone is not a gate: a runtime `Invalid call` in _ready() still
+# exits 0, and a script error that skips a SceneTree script's quit() call hangs
+# the run — hence the grep plus the timeout.
+SMOKE_LEAK_BASELINE='^ERROR: [0-9]+ RID allocations of type .+ were leaked at exit\.$'
+SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-90}"
+TIMEOUT_BIN="$(command -v timeout || true)"
+
+gui_smoke() {
+	# gui_smoke <label> <required-marker-or-empty> <godot args...>
+	local label="$1" marker="$2"
+	shift 2
+	local log status=0
+	log="$(mktemp "${TMPDIR:-/tmp}/overdraw-$label.XXXXXXXX")"
+	local cmd=("$BIN" --headless --path "$ROOT" "$@")
+	if [ -n "$TIMEOUT_BIN" ]; then
+		cmd=("$TIMEOUT_BIN" -k 5 "$SMOKE_TIMEOUT" "${cmd[@]}")
+	fi
+	"${cmd[@]}" >"$log" 2>&1 || status=$?
+
+	local unexpected leaks verdict
+	unexpected="$(grep -Ev "$SMOKE_LEAK_BASELINE" "$log" \
+		| grep -E 'ERROR:|SCRIPT ERROR|Parse Error' || true)"
+	leaks="$(grep -Ec "$SMOKE_LEAK_BASELINE" "$log" || true)"
+	verdict=""
+
+	if [ "$status" -eq 124 ]; then
+		verdict="hung: still running after the ${SMOKE_TIMEOUT}s timeout"
+	elif [ "$status" -ne 0 ]; then
+		verdict="godot exited $status"
+	elif [ -n "$unexpected" ]; then
+		verdict="error output on stderr"
+	elif [ -n "$marker" ] && ! grep -qF "$marker" "$log"; then
+		# The run was clean but silently did nothing: _ready() never ran, or the
+		# driver quit before finishing its checks.
+		verdict="never printed its '$marker' marker"
+	fi
+
+	if [ -n "$verdict" ]; then
+		echo "FAIL: $label ($verdict)"
+		# Whatever the reason, show what the run said minus the baseline noise:
+		# a bare exit code is not enough to debug a headless Godot failure in CI.
+		grep -Ev "$SMOKE_LEAK_BASELINE" "$log" | tail -20 | sed 's/^/    | /'
+		rm -f "$log"
+		return 1
+	fi
+	rm -f "$log"
+	echo "PASS: $label (${leaks} baseline leak line(s) filtered)"
+	return 0
+}
+
 echo
-echo "PASS: all Overdraw checks (import, parse, tests)"
+echo "==> [4/5] Headless GUI boot smoke (main scene, 20 frames)"
+if ! gui_smoke "boot" "" --quit-after 20; then
+	echo "FAIL: headless GUI boot"
+	exit 1
+fi
+
+echo
+echo "==> [5/5] Headless UI drive smoke (scripts/tools/ui_smoke.gd)"
+if [ ! -f "$ROOT/scripts/tools/ui_smoke.gd" ]; then
+	echo "FAIL: scripts/tools/ui_smoke.gd is missing — the UI has no driver." >&2
+	exit 1
+fi
+if ! gui_smoke "ui-drive" "UI_SMOKE_OK" -s res://scripts/tools/ui_smoke.gd; then
+	echo "FAIL: UI drive smoke"
+	exit 1
+fi
+
+echo
+echo "PASS: all Overdraw checks (import, parse, tests, GUI boot, GUI drive)"
