@@ -183,7 +183,16 @@ func _on_start() -> void:
 	awaiting_ready = false
 	state = GameState.new()
 	state.start_game(seat_names(total, humans), seed_val)
+	# Rewind the log panel with the game: `_sync_log` appends from `last_log_index`,
+	# so without clearing it a second START would leave the previous game's lines
+	# above the new ones.
 	last_log_index = 0
+	for child in log_box.get_children():
+		child.queue_free()
+	# A new game starts with nothing to report: the message line is not part of
+	# `refresh()`, so without this the previous game's last line ("*** X WINS ***")
+	# stayed on screen behind the fresh table.
+	message_label.text = ""
 	menu.visible = false
 	table.visible = true
 	refresh()
@@ -211,21 +220,27 @@ static func seat_names(total: int, humans: int) -> Array[String]:
 # ---------------------------------------------------------------- table
 
 func _build_table() -> void:
-	table = VBoxContainer.new()
-	table.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	table.add_theme_constant_override("separation", 8)
-	add_child(table)
-
+	# The table is a MarginContainer whose only child is one VBoxContainer: the
+	# five rows below (top bar, opponents, middle, hand, buttons) are stacked by
+	# that VBox. They cannot be children of the margin directly — a
+	# MarginContainer positions *every* child at the same rect, so all five would
+	# overlap in one minimum-height band at the top of the window.
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 16)
 	margin.add_theme_constant_override("margin_right", 16)
 	margin.add_theme_constant_override("margin_top", 12)
 	margin.add_theme_constant_override("margin_bottom", 12)
-	table.add_child(margin)
-	table = margin  # reparent subsequent builds under the margin
+	add_child(margin)
+
+	table = VBoxContainer.new()
+	table.add_theme_constant_override("separation", 8)
+	table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	table.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	margin.add_child(table)
 
 	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 16)
 	table.add_child(top)
 	round_label = Label.new()
 	deck_label = Label.new()
@@ -239,11 +254,14 @@ func _build_table() -> void:
 
 	opponents_box = HBoxContainer.new()
 	opponents_box.add_theme_constant_override("separation", 10)
-	opponents_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	table.add_child(opponents_box)
 
 	var middle := HBoxContainer.new()
 	middle.add_theme_constant_override("separation", 12)
+	# The rivals row keeps its natural height and this row takes the slack, so the
+	# centre panel and the log — the two parts that read better with room — are
+	# what grows. (These flags did nothing while the rows shared the margin's rect.)
+	middle.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	table.add_child(middle)
 
 	var center_panel := PanelContainer.new()
@@ -291,16 +309,19 @@ func _build_table() -> void:
 	log_box = VBoxContainer.new()
 	log_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	log_scroll.add_child(log_box)
-	var log_title := Label.new()
-	log_title.text = "LOG"
-	log_title.modulate = DIM
 
 	var my_panel := PanelContainer.new()
 	table.add_child(my_panel)
 	var my_row := HBoxContainer.new()
 	my_row.add_theme_constant_override("separation", 6)
 	my_panel.add_child(my_row)
-	my_box = my_row
+	# The hand is rebuilt on every refresh and the total line beside it is not, so
+	# they are siblings: `my_box` holds exactly what _rebuild_my_row() owns and
+	# frees. Putting the label in there used to free a member the row keeps.
+	my_box = HBoxContainer.new()
+	my_box.add_theme_constant_override("separation", 6)
+	my_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	my_row.add_child(my_box)
 	my_score_label = Label.new()
 	my_score_label.add_theme_font_size_override("font_size", 18)
 	my_row.add_child(my_score_label)
