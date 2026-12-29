@@ -7,7 +7,7 @@ extends RefCounted
 ## deterministic given the seed, which makes the whole game testable
 ## headlessly (see tests/).
 ##
-## Rules summary (see README.md for the full text):
+## Rules summary (see docs/RULES.md for the full text):
 ##   - 94-card deck; first to TARGET_SCORE (200) across rounds wins.
 ##   - Each round every player is dealt 1 opening card, then takes turns
 ##     starting with the dealer seat: hit (draw) or stay (bank).

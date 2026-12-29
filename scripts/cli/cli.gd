@@ -315,6 +315,8 @@ func _cmd_action(parts: Array) -> void:
 				print("  %s — BUST!" % c.display_name())
 			elif dr["survived_parachute"]:
 				print("  %s — Parachute saves %s!" % [c.display_name(), tname])
+			elif dr["discarded_action"]:
+				print("  %s — discarded" % c.display_name())
 			else:
 				print("  %s" % c.display_name())
 	_print_turn_prompt()

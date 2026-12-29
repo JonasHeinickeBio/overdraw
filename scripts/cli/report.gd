@@ -17,10 +17,18 @@ static func snapshot(state: GameState) -> Dictionary:
 	var players: Array = []
 	for i in range(state.players.size()):
 		players.append(_player_view(state, i))
+	# The retired pile as display strings, so an agent can check conservation
+	# itself: deck_size + (sum of each seat's round_cards) + retired.size() == 94.
+	# GameState.retired is an Array[Card] (see game_state.gd), so it is reduced
+	# to the same strings a seat's row uses, never the Card objects themselves.
+	var retired: Array = []
+	for c in state.retired:
+		retired.append(c.display_name())
 	return {
 		"phase": _phase_name(state),
 		"round_number": state.round_number,
 		"deck_size": state.deck.size() if state.deck != null else 0,
+		"retired": retired,
 		"current": state.current,
 		"winner": state.winner,
 		"players": players,

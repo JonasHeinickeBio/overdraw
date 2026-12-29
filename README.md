@@ -201,7 +201,7 @@ enough for an agent to play without re-implementing the rules.
 Agents should not have to parse prose. `json on` makes every game command print
 one extra line, after its human output: a single-line JSON object
 `{"cmd", "ok", "error", "state"}`. `state` is a full machine view of the game
-(phase, round, deck size and, for every seat, its scores, flags and cards);
+(phase, round, deck size, the retired pile, and, for every seat, its scores, flags and cards);
 `ok` is `false` with `error` set when the command was a no-op (no game, wrong
 phase, bad target). Read the **last** JSON line of stdout for the state after
 your last command. Bare `json` toggles it and `json off` turns it back off.
@@ -224,7 +224,7 @@ it, minus the wrapping), that `state` is:
 {
   "cmd": "status", "ok": true, "error": null,
   "state": {
-    "phase": "TURN", "round_number": 1, "deck_size": 92, "current": 0, "winner": -1,
+    "phase": "TURN", "round_number": 1, "deck_size": 92, "retired": [], "current": 0, "winner": -1,
     "players": [
       { "name": "Human 1", "total_score": 0, "active": true, "banked": false,
         "busted": false, "parachute_held": false, "overdraw": false,

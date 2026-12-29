@@ -11,7 +11,7 @@ extends GutTest
 
 const Report := preload("res://scripts/cli/report.gd")
 
-const TOP_KEYS := ["phase", "round_number", "deck_size", "current", "winner", "players"]
+const TOP_KEYS := ["phase", "round_number", "deck_size", "retired", "current", "winner", "players"]
 const PLAYER_KEYS := [
 	"name", "total_score", "active", "banked", "busted", "parachute_held",
 	"overdraw", "round_base", "round_score", "round_cards", "bust_probability",
@@ -112,6 +112,45 @@ func test_round_cards_are_plain_kind_value_display_dicts() -> void:
 	# The projected row follows the same cards the methods compute.
 	assert_eq(int(row["round_base"]), 13)   # 7 + 6
 	assert_eq(int(row["round_score"]), 26)   # (13) * 2
+
+
+# ---------------------------------------------------------------- retired pile
+
+func test_snapshot_exposes_retired_as_display_strings() -> void:
+	## Seed 5 deals an opening Anchor to one seat, which the engine discards
+	## into the retired pile (see game_state.gd `_deal_opening`).
+	var state := _game(["P1", "P2", "P3"], 5)
+	var snap: Dictionary = Report.snapshot(state)
+	var retired: Array = snap["retired"]
+	assert_eq(retired.size(), state.retired.size(),
+		"retired lists every card in GameState.retired")
+	assert_eq(retired, ["Anchor"], "retired entries are the card display strings")
+	for entry in retired:
+		assert_true(typeof(entry) == TYPE_STRING,
+			"retired holds plain strings, never Card objects")
+
+
+func test_snapshot_is_json_safe_with_a_non_empty_retired_pile() -> void:
+	var snap: Dictionary = Report.snapshot(_game(["P1", "P2", "P3"], 5))
+	var parsed = JSON.parse_string(JSON.stringify(snap))
+	assert_true(parsed is Dictionary, "a snapshot with retired cards still serialises")
+	assert_eq(parsed["retired"], ["Anchor"], "the retired array round-trips")
+
+
+func test_snapshot_conserves_the_whole_deck() -> void:
+	## The point of exposing `retired`: an agent can check the invariant the
+	## engine guarantees inside a round (deck + rows + retired == 94) using only
+	## the snapshot.  Seed 34 retires two opening cards, seed 9 two Parachutes.
+	for seed_val in [5, 9, 16, 34, 50]:
+		var state := _game(["P1", "P2", "P3"], seed_val)
+		var snap: Dictionary = Report.snapshot(state)
+		var rows := 0
+		for row in snap["players"]:
+			rows += (row["round_cards"] as Array).size()
+		assert_eq(
+			int(snap["deck_size"]) + rows + (snap["retired"] as Array).size(),
+			Deck.TOTAL_CARDS,
+			"seed %d: deck_size + rows + retired == 94" % seed_val)
 
 
 # ---------------------------------------------------------------- specific states
