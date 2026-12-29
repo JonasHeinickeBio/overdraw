@@ -278,8 +278,24 @@ jobs:
       # --dump-dom cannot be used here: virtual time stops advancing while the
       # 35 MB wasm compiles, so it always serialises the pre-boot DOM.
       #
-      # Deliberately NOT asserted: reacting to clicks. That is issue #20 (the web
-      # build draws the hotseat menu but drops mouse input) and is fixed separately.
+      # The same session then proves a click actually lands, because rendering
+      # was never the thing that broke: v0.1.1 satisfied every marker above and
+      # ignored the mouse entirely (issue #20, shipped that way). The proof is
+      # the measurement a player makes — did the screen change — driven through
+      # the W3C Actions endpoint (real Chrome input events into the canvas, the
+      # same path a trackpad takes) and diffed pixel by pixel. Numbers below are
+      # this build's own, measured on a web export of main:
+      #   hover over START   22,316 px repainted -> the point is on a control
+      #   click empty space  0.000% of the frame (the control: without this, any
+      #                      redraw at all would look like a hit)
+      #   click START        50.0% (the hotseat menu swaps for the table)
+      #   click HIT          1.9-9.0% (the table is live one layer deeper)
+      # Pointed-at targets, not guessed ones: the HIT button is located by the
+      # colour main.gd gives it, and the hover probe re-checks START's point, so
+      # a restyled menu fails as "the point is not over a control" instead of as
+      # a mysterious zero. The same probe against the published v0.1.1 zip prints
+      # 0 px everywhere and goes red. Frames land in $RUNNER_TEMP/web-click-frames
+      # so a failure says what the click actually hit.
       - name: Smoke test web build in headless Chrome
         env:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}
@@ -307,14 +323,50 @@ jobs:
           # UI, so ask for more than the design size; the probe then requires the
           # canvas to have grown to at least the design size.
           cat > "$RUNNER_TEMP/web_boot_probe.py" <<'PY'
-          import json, os, sys, time, urllib.request
+          import base64, json, os, struct, sys, time, urllib.request, zlib
 
           BASE = "http://127.0.0.1:9515"
           REPORT = os.path.join(os.environ["RUNNER_TEMP"], "web-boot-report.txt")
+          FRAMES = os.path.join(os.environ["RUNNER_TEMP"], "web-click-frames")
           DESIGN = (int(os.environ.get("DESIGN_W", "1280")), int(os.environ.get("DESIGN_H", "720")))
           CHROME = os.environ["CHROME"]
           WIN = f"--window-size={DESIGN[0]},{DESIGN[1] + 200}"
           lines = []
+
+          # Click targets, in viewport CSS pixels. The canvas fills the viewport 1:1 here
+          # (the window is sized to the design aspect), so these are game pixels too.
+          # Measured off this build's own render at the design size 1280x720 by sweeping
+          # the pointer and watching for Godot's hover highlight, which draws exactly
+          # where a Control is:
+          #   START  button rect y 452..499 (the menu's centred column), so x is the
+          #     design centre and y is that rect's middle: (640, 476). The menu grows
+          #     downwards when a row is added (the "Sound" row moved START 18px), so this
+          #     point is kept in the middle of the rect and HOVER below re-checks it.
+          #   empty menu space (640, 700) -> below "How to play" (rect y 516..547) with
+          #     150px of clearance, inside the window.
+          #   HIT is located from the frame rather than trusted to a constant: the action
+          #     buttons are the only thing drawn in Color("#5bb87a"), and their centre is
+          #     measured out of the frame taken after START (rect as measured: x 16..195,
+          #     y 664..707). HIT stays the fallback if no such region is found.
+          # PARK keeps the pointer off every control while a frame is grabbed: Godot draws
+          # a hover highlight, and a parked pointer cannot fake a state change.
+          PARK = (8, 8)
+          EMPTY = (640, 700)
+          START = (640, 476)
+          HIT = (105, 685)                    # replaced by the located centre when found
+          HIT_FALLBACK = (105, 685)
+          HIT_GREEN = (91, 184, 122)          # main.gd: _big_button("HIT (draw)", ...)
+          # The gate is the ratio of changed pixels, not the coordinates: a no-op click is
+          # measured at 0.000% and the menu -> table swap at 50.0%, so the control ceiling
+          # and the two floors separate "input reached a Control" from noise. If the menu
+          # is restyled these points can go stale, and the failure is a red gate quoting
+          # its own numbers, never a silent pass; re-measure from the frames written to
+          # FRAMES (each FAIL line names the count) if that happens.
+          CONTROL_MAX, START_MIN, HIT_MIN = 0.5, 1.0, 0.02
+          # A pixel counts as changed only when some channel moves by more than this, so
+          # encoder or filter noise cannot register as a state change.
+          DELTA = 8
+
 
           def call(method, path, body=None):
               data = json.dumps(body).encode() if body is not None else None
@@ -323,6 +375,160 @@ jobs:
               with urllib.request.urlopen(req, timeout=120) as resp:
                   raw = resp.read().decode()
               return json.loads(raw).get("value", {}) if raw else {}
+
+
+          def js(script):
+              return call("POST", f"/session/{sid}/execute/sync", {"script": script, "args": []})
+
+
+          def emit():
+              open(REPORT, "w").write("\n".join(lines) + "\n")
+
+
+          def decode(b64):
+              """Driver PNG -> (w, h, channels, rows). stdlib only, no Pillow on a runner.
+
+              Chrome writes the screenshot as an 8-bit non-interlaced PNG, so this is the
+              chunk walk plus the five scanline filters; verified byte-for-byte against
+              PIL on real frames of this build.
+              """
+              data = base64.b64decode(b64)
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  sys.exit("FAIL: chromedriver did not return a PNG screenshot")
+              pos, idat, meta = 8, [], None
+              while pos < len(data):
+                  (n,) = struct.unpack(">I", data[pos:pos + 4])
+                  tag, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
+                  if tag == b"IHDR":
+                      meta = struct.unpack(">IIBBBBB", body)
+                  elif tag == b"IDAT":
+                      idat.append(body)
+                  pos += 12 + n
+              w, h, depth, ctype, _, _, interlace = meta
+              if depth != 8 or ctype not in (2, 6) or interlace:
+                  sys.exit(f"FAIL: unsupported screenshot PNG (IHDR={meta})")
+              ch = 3 if ctype == 2 else 4
+              raw = zlib.decompress(b"".join(idat))
+              stride = w * ch
+              out = bytearray(stride * h)
+              prev = bytearray(stride)
+              p = 0
+              for y in range(h):
+                  f = raw[p]
+                  p += 1
+                  line = bytearray(raw[p:p + stride])
+                  p += stride
+                  if f == 1:
+                      for i in range(ch, stride):
+                          line[i] = (line[i] + line[i - ch]) & 255
+                  elif f == 2:
+                      for i in range(stride):
+                          line[i] = (line[i] + prev[i]) & 255
+                  elif f == 3:
+                      for i in range(stride):
+                          a = line[i - ch] if i >= ch else 0
+                          line[i] = (line[i] + ((a + prev[i]) >> 1)) & 255
+                  elif f == 4:
+                      for i in range(stride):
+                          a = line[i - ch] if i >= ch else 0
+                          c = prev[i - ch] if i >= ch else 0
+                          b = prev[i]
+                          pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                          pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                          line[i] = (line[i] + pr) & 255
+                  elif f:
+                      sys.exit(f"FAIL: unknown PNG row filter {f}")
+                  out[y * stride:(y + 1) * stride] = line
+                  prev = line
+              return w, h, ch, out
+
+
+          def changed(a, b):
+              """How many pixels moved more than DELTA between two decoded frames."""
+              (w, h, ch, ra), (w2, h2, _, rb) = a, b
+              if (w, h, ch) != (w2, h2, ch):
+                  sys.exit(f"FAIL: frames differ in shape {w}x{h}x{ch} vs {w2}x{h2}x{ch}")
+              stride = w * ch
+              n = 0
+              for y in range(h):
+                  s, e = y * stride, (y + 1) * stride
+                  if ra[s:e] == rb[s:e]:      # unchanged row, compare in C and move on
+                      continue
+                  xs, ys = ra[s:e], rb[s:e]
+                  for i in range(0, stride, ch):
+                      if any(abs(xs[i + k] - ys[i + k]) > DELTA for k in range(ch)):
+                          n += 1
+              return n, w * h
+
+
+          def bbox(img, rgb, tol=8, smallest=2000):
+              """Centre of the region drawn in `rgb` (at least `smallest` px), or None.
+              Rows are pre-filtered with a C-level byte search, so this stays cheap."""
+              w, h, ch, rows = img
+              stride = w * ch
+              want = bytes(rgb)
+              x0, y0, x1, y1 = w, img[1], -1, -1
+              n = 0
+              for y in range(h):
+                  s = y * stride
+                  row = bytes(rows[s:s + stride])
+                  if want not in row:
+                      continue
+                  for x in range(w):
+                      i = s + x * ch
+                      if (abs(rows[i] - rgb[0]) <= tol and abs(rows[i + 1] - rgb[1]) <= tol
+                              and abs(rows[i + 2] - rgb[2]) <= tol):
+                          n += 1
+                          x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
+              if n < smallest:
+                  return None
+              return (x0 + x1) // 2, (y1 + y0) // 2, n
+
+
+          def pointer(actions):
+              """Drive one real mouse through the W3C Actions endpoint (the same input
+              path a hand on a touchpad takes: Chrome -> the canvas element -> Godot)."""
+              call("POST", f"/session/{sid}/actions", {"actions": [
+                  {"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"},
+                   "actions": actions}]})
+
+
+          def park():
+              """Park the pointer away from every control and let the frame settle."""
+              pointer([{"type": "pointerMove", "duration": 0, "x": PARK[0], "y": PARK[1]}])
+              time.sleep(0.7)
+
+
+          def grab(tag=None):
+              png = call("GET", f"/session/{sid}/screenshot")
+              if tag:
+                  os.makedirs(FRAMES, exist_ok=True)
+                  open(os.path.join(FRAMES, f"{tag}.png"), "wb").write(base64.b64decode(png))
+              return decode(png)
+
+
+          def frame(tag):
+              """A parked, settled frame, kept on disk for a post-mortem and decoded in
+              memory for the diff."""
+              park()
+              return grab(tag)
+
+
+          def hover(at):
+              """Move onto a point and report how much of the frame Godot repainted: a
+              control draws a hover highlight, empty space draws nothing."""
+              pointer([{"type": "pointerMove", "duration": 0, "x": at[0], "y": at[1]}])
+              time.sleep(0.35)
+              return grab()
+
+
+          def click(at, settle=2.5):
+              pointer([{"type": "pointerMove", "duration": 0, "x": at[0], "y": at[1]},
+                       {"type": "pointerDown", "button": 0},
+                       {"type": "pause", "duration": 120},
+                       {"type": "pointerUp", "button": 0}])
+              time.sleep(settle)
+
 
           for _ in range(100):
               try:
@@ -340,9 +546,6 @@ jobs:
                       "--disable-gpu", "--use-angle=swiftshader",
                       "--enable-unsafe-swiftshader", WIN]}}
           sid = call("POST", "/session", {"capabilities": {"alwaysMatch": caps}})["sessionId"]
-
-          def js(script):
-              return call("POST", f"/session/{sid}/execute/sync", {"script": script, "args": []})
 
           try:
               call("POST", f"/session/{sid}/url", {"url": "http://127.0.0.1:8060/index.html"})
@@ -366,17 +569,73 @@ jobs:
                           sab = str(raw[2]).lower()
                           lines.append(f"CANVAS width={w} height={h} viewport={raw[0]}")
                           lines.append(f"ISOLATION crossOriginIsolated={coi} SharedArrayBuffer={sab}")
-                          open(REPORT, "w").write("\n".join(lines) + "\n")
                           print(f"booted in {120 - int(deadline - time.time())}s "
                                 f"(canvas {w}x{h}, viewport {raw[0]}, "
                                 f"crossOriginIsolated={coi})")
                           break
                   time.sleep(1)
               else:
-                  open(REPORT, "w").write("\n".join(lines) + "\n")
                   sys.exit(f"FAIL: boot never completed in 120s — last canvas attrs "
                            f"{aw}x{ah}, overlay removed {overlay_gone}")
+
+              # Drawing the menu is not the same as reacting to it: v0.1.1 passed every
+              # marker above and ignored every mouse click (issue #20). So drive the real
+              # input path in the same session and measure the screen, exactly the way a
+              # player would notice the difference — three clicks, two of them expected to
+              # change pixels and one of them expected to change nothing.
+              menu = frame("a-menu")
+              # A control repaints when the pointer enters it, so this says whether the
+              # point below is on a control at all. Evidence, not a gate: a theme without
+              # a hover state must not turn this red while clicking still works. A stale
+              # coordinate shows up here as 0 px, which is the difference between "the
+              # menu moved" and "picking is broken again".
+              hov, _ = changed(menu, hover(START))
+              lines.append(f"HOVER {START[0]},{START[1]} repainted {hov} px — "
+                           + ("a control is there" if hov else
+                              "nothing: the point is not over a control, or mouse motion "
+                              "never reaches the UI (issue #20)"))
+              click(EMPTY)
+              control = frame("b-control")
+              c_n, total = changed(menu, control)
+              click(START)
+              started = frame("c-started")
+              s_n, _ = changed(control, started)
+              # The menu swap is the load-bearing one; this proves the page is still live
+              # one layer deeper. The table animates on its own (bots act on a 0.7 s
+              # timer), so a change here is not by itself hit-testing evidence — which is
+              # why it is only required to be non-zero, and why nothing about the game
+              # state is asserted anywhere in this gate.
+              found = bbox(started, HIT_GREEN)
+              if found:
+                  HIT = (found[0], found[1])
+                  lines.append(f"TARGET HIT {HIT[0]},{HIT[1]} located from {found[2]} px of the "
+                               "action button's own theme colour")
+              else:
+                  lines.append(f"TARGET HIT {HIT[0]},{HIT[1]} fallback coordinate (no "
+                               "green action button found in the table frame)")
+              click(HIT)
+              t_n, _ = changed(started, frame("d-action"))
+              c_pct, s_pct, t_pct = (100.0 * n / total for n in (c_n, s_n, t_n))
+              lines.append(f"PIXELS {total} px frame; changed by click: "
+                           f"empty-space {c_n} ({c_pct:.3f}%), START {s_n} ({s_pct:.3f}%), "
+                           f"HIT {t_n} ({t_pct:.3f}%)")
+              if c_pct <= CONTROL_MAX and s_pct >= START_MIN and t_pct >= HIT_MIN:
+                  lines.append("CLICKPROOF ok clicking empty menu space changed the frame by "
+                               f"{c_pct:.3f}%, clicking START swapped the menu for the table by "
+                               f"{s_pct:.1f}%, and the in-table click moved it again")
+              else:
+                  sys.exit(f"FAIL: click proof at design size {DESIGN[0]}x{DESIGN[1]} — "
+                           f"empty-space click changed {c_pct:.3f}% (want <= {CONTROL_MAX}%), "
+                           f"START click changed {s_pct:.3f}% (want >= {START_MIN}%), "
+                           f"HIT click changed {t_pct:.3f}% (want >= {HIT_MIN}%). "
+                           f"A zero next to START is issue #20: the build renders but no "
+                           f"mouse event reaches a Control; the HOVER and TARGET lines above "
+                           f"say whether the point was over a control at all. "
+                           f"Frames: {FRAMES}")
+              print(f"click proof: empty-space {c_pct:.3f}% (ceiling {CONTROL_MAX}%), "
+                    f"START {s_pct:.1f}% (floor {START_MIN}%), HIT {t_pct:.3f}% (floor {HIT_MIN}%)")
           finally:
+              emit()
               try:
                   call("DELETE", f"/session/{sid}", None)
               except Exception:
@@ -411,7 +670,12 @@ jobs:
             || { echo "FAIL: canvas never carried engine-assigned size attributes"; exit 1; }
           grep -e "^ISOLATION crossOriginIsolated=false" "$report" \
             || { echo "FAIL: page demanded cross-origin isolation (thread support leaked back in?)"; exit 1; }
-          echo "chrome smoke: served build boots in headless Chrome, engine + Compatibility WebGL2 come up, loading overlay removed"
+          # The probe enforces the pixel ratios itself (and exits 1 quoting them);
+          # this greps that the verdict line is in the evidence, so the click
+          # proof cannot be skipped by a session that stopped after the markers.
+          grep -e "^CLICKPROOF ok" "$report" \
+            || { echo "FAIL: no click verdict — the synthesized clicks never ran"; exit 1; }
+          echo "chrome smoke: served build boots in headless Chrome, engine + Compatibility WebGL2 come up, loading overlay removed, and a synthesized mouse click moves the UI (menu -> table) while a click on empty space does not"
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
