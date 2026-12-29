@@ -370,6 +370,12 @@ func _cmd_sim(parts: Array) -> void:
 	if games < 1 or games > 10000 or bots < 2 or bots > 8:
 		print("usage: sim <games 1-10000> <bots 2-8> [seed]")
 		return
+	# Seed every game off a single base so the N games in one run are all
+	# different.  Passing `0` straight to start_game (the old behaviour) made the
+	# engine reseed from the wall clock once per game, so all games started inside
+	# the same second shared one seed and produced identical results (e.g. 20-0-0).
+	# A non-zero `seed` stays reproducible; `0` stays non-deterministic per run.
+	var base: int = seed_val if seed_val != 0 else Time.get_unix_time_from_system()
 	var wins := {}
 	var completed := 0  ## games that actually reached GAME_OVER
 	var rounds_total := 0
@@ -379,7 +385,7 @@ func _cmd_sim(parts: Array) -> void:
 		for i in range(bots):
 			names.append("Bot %d" % (i + 1))  # same 1-based names as `new`
 		var s := GameState.new()
-		s.start_game(names, seed_val + g if seed_val != 0 else 0)
+		s.start_game(names, base + g)
 		var guard := 0
 		while s.phase != GameState.Phase.GAME_OVER and guard < 100000:
 			guard += 1
