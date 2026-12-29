@@ -176,10 +176,13 @@ Rules of thumb:
   the CLI and the tests stop being trustworthy.
 - **The CLI only sees arguments after `--`.** `overdraw` passes them correctly;
   if you call `godot -s res://scripts/cli/cli.gd` by hand, put user args after
-  `--` or they are parsed as engine flags. In `cmd` mode the arguments are joined
-  and re-split on command words, so quoting is optional: `cmd "new 1 2 42" "hit"`
-  and `cmd new 1 2 42 hit` run the same two commands. Each `cmd` run is a fresh
-  process, so state does not carry over between invocations.
+  `--` or they are parsed as engine flags. In `cmd` mode the arguments are
+  flattened and re-grouped by command arity (`ARG_MAX` and `NUMERIC_ARGS` in
+  `cli.gd`), so quoting carries no meaning: `cmd "new 1 2 42" "hit"`,
+  `cmd "new 1 2 42 hit"` and `cmd new 1 2 42 hit` all run the same two commands,
+  and an argument that is also a command word survives (`action drop` is one
+  command). Each `cmd` run is a fresh process, so state does not carry over
+  between invocations.
 - **The CLI cannot read a live terminal.** Godot's `FileAccess` opens regular
   files only, so `/dev/stdin` works with `./overdraw < cmds.txt`, and a *pipe*
   (`printf ... | ./overdraw`) is drained by `/bin/cat` in one go. Typing by hand

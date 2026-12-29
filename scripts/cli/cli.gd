@@ -6,9 +6,9 @@ extends SceneTree
 ##   ./overdraw cmd <command>...     # one-shot: run the commands, then exit
 ##   printf "new 1 2 42\nhit\n..." | ./overdraw
 ##
-## In one-shot mode the arguments after `cmd` are re-joined and split into
-## command lines, so `cmd "new 1 2 42" "status"` and `cmd new 1 2 42 status`
-## both work.
+## In one-shot mode the arguments after `cmd` are flattened and re-grouped by
+## each command's arity, so `cmd "new 1 2 42" "status"` and `cmd new 1 2 42
+## status` both work and an argument may itself be a command word (`action drop`).
 ##
 ## Runs the exact same pure rules engine (scripts/core) as the Godot UI,
 ## so anything an agent does here is verified game logic.
@@ -46,6 +46,18 @@ const COMMAND_WORDS := [
 	"auto", "autoall", "sim", "log", "help", "quit", "q", "exit",
 ]
 
+## Argument slots each command has after its own word (a command that takes no
+## argument is left out).  The one-shot splitter fills these before it lets the
+## next command word start a new command, which is why `action drop` is one
+## command — `drop` is the target — and not `action` followed by `drop`.
+const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1}
+
+## Commands whose arguments are all integers.  A command word is never an
+## integer, so for these a command word always begins the next command:
+## `sim 3 hit` is `sim 3` and then `hit`.  `action` is absent on purpose: its
+## argument is a seat name, and a name can be any word, `drop` included.
+const NUMERIC_ARGS := ["new", "sim", "log"]
+
 ## Where to find the commands when stdin is a regular file (see _read_stdin).
 const STDIN_PATH := "/dev/stdin"
 ## Helper used to drain stdin when it is a pipe instead of a file.
@@ -58,7 +70,7 @@ func _initialize() -> void:
 	print(BANNER)
 	var args := OS.get_cmdline_user_args()
 	if args.size() > 0 and args[0] == "cmd":
-		for line in _command_lines(PackedStringArray(args.slice(1))):
+		for line in command_lines(PackedStringArray(args.slice(1))):
 			if not _handle(line):
 				break
 		quit()
@@ -420,22 +432,57 @@ func _cmd_log(parts: Array) -> void:
 # ---------------------------------------------------------------- helpers
 
 
-func _command_lines(tokens: PackedStringArray) -> Array[String]:
-	## Groups the one-shot arguments after `cmd` into command lines: a token that
-	## is a command word starts a new line, so quoting is optional and both of
-	## these start a game and then show it —
+static func command_lines(tokens: PackedStringArray) -> Array[String]:
+	## Groups the one-shot arguments after `cmd` into command lines.  Quoting
+	## carries no meaning here, the words do, so all three of these start a game
+	## and then show it —
 	##   ./overdraw cmd "new 1 2 42" "status"
+	##   ./overdraw cmd "new 1 2 42 status"
 	##   ./overdraw cmd new 1 2 42 status
-	var lines: Array[String] = []
+	## The words are flattened, then each command takes the following words as
+	## its arguments up to its arity (see ARG_MAX): a word starts a new command
+	## only once the current one is complete, so an argument that happens to be
+	## a command word survives.  An unknown command swallows the words up to the
+	## next command word, so `_handle` reports it exactly once.
 	var words := PackedStringArray()
 	for token in tokens:
-		if not words.is_empty() and COMMAND_WORDS.has(token.to_lower()):
-			lines.append(" ".join(words))
-			words = PackedStringArray()
-		words.append(token)
-	if not words.is_empty():
-		lines.append(" ".join(words))
+		words.append_array(token.split(" ", false))
+	var lines: Array[String] = []
+	var current := PackedStringArray()
+	var slots := 0  ## argument slots left for the command in `current`
+	var numeric := false  ## ... and whether each of them has to be an integer
+	for word in words:
+		if current.is_empty() or not _is_argument(word, slots, numeric):
+			if not current.is_empty():
+				lines.append(" ".join(current))
+			current = PackedStringArray([word])
+			var lower := word.to_lower()
+			if COMMAND_WORDS.has(lower):
+				slots = int(ARG_MAX.get(lower, 0))
+				numeric = NUMERIC_ARGS.has(lower)
+			else:
+				slots = -1  # unknown command: take its words as they come
+				numeric = false
+			continue
+		current.append(word)
+		if slots > 0:
+			slots -= 1
+	if not current.is_empty():
+		lines.append(" ".join(current))
 	return lines
+
+
+static func _is_argument(word: String, slots: int, numeric: bool) -> bool:
+	## Whether `word` continues the command being assembled instead of starting
+	## a new one.  `slots` < 0 marks an unknown command, which takes anything up
+	## to the next command word; `slots` == 0 means the command is complete.
+	if slots < 0:
+		return not COMMAND_WORDS.has(word.to_lower())
+	if slots == 0:
+		return false
+	if numeric:
+		return word.is_valid_int()
+	return true
 
 
 func _require_turn() -> bool:
