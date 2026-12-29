@@ -30,40 +30,39 @@ extends GutTest
 ##   stops testing it.  The expensive deck-wide scan therefore runs at round
 ##   boundaries and the cheap per-draw checks run on every step.
 ##
-## Engine gaps this harness bumped into (reported to master, NOT fixed here)
-##   1. No discard tracking.  Cards leave the visible set through five doors:
-##      _deal_opening throws away an opening Anchor/Squall (330 times in the
-##      corpus), a Parachute eats its duplicate, a bust clears the row, the
-##      busting card itself lands nowhere, and use_action_on destroys an
-##      Anchor/Squall a Squall target drew during the forced draws (56 times).
-##      Exact conservation is therefore unobservable; see the next section for
-##      what is asserted instead.  A discard pile would be an engine change.
-##   2. That last door is also a rules inconsistency, not just an accounting one:
-##      README says drawing Anchor or Squall "pauses the turn until you choose a
-##      target", but a target forced to draw one by a Squall never gets that
-##      pause — use_action_on clears pending_action and resets the phase on its
-##      way out, so the card vanishes with no log line beyond "is forced to draw
-##      Anchor".  Repro: seat A holds [4], deck stacked Squall, Anchor, 2, 3;
-##      A hits, plays the Squall on B, and B's Anchor is gone.
+## Engine gaps this harness bumped into
+##   1. FIXED (PR 20, discard tracking): there was no discard pile, so five doors
+##      swallowed cards (an opening Anchor/Squall, a Parachute's duplicate, the
+##      busting card, a busted row, and an action a Squall target turned up) and
+##      exact conservation was unobservable.  GameState.retired now closes every
+##      door and test_every_card_is_accounted_for_after_every_engine_call
+##      asserts it.
+##   2. FIXED (same PR): that last door was a rules inconsistency as well as an
+##      accounting one — README says drawing Anchor or Squall "pauses the turn
+##      until you choose a target", but a target forced to draw one by a Squall
+##      never got that pause.  It still does not (the pending slot is single-seat
+##      and the target is not on turn, so turn order stays sacred), but now the
+##      card is retired and logged instead of vanishing, and the Squall result
+##      entry carries discarded_action = true.
 ##   3. hit() reports added=true for a Parachute although round_cards does not
-##      grow (the card is held in its own flag).  Legal, but a frontend printing
-##      "you added X" against the row length would be surprised; the draw-result
-##      test here treats held-parachute as added.
+##      grow (the card is held in its own flag, and is retired when drawn).
+##      Legal, but a frontend printing "you added X" against the row length would
+##      be surprised; the draw-result test here treats held-parachute as added.
+##      Deferred: cli.gd/ui prints depend on the current shape.
 ##   4. The exhausted-deck path is unreachable under bot play: 0 draws from an
 ##      empty deck in ~1 550 rounds, because Bot._expected_gain returns 0 on an
 ##      empty deck and every profile then stays.  The card = null branch stays
 ##      covered only by the stacked-deck tests in test_game_state.gd.
 ##
-## Deck conservation: what public state can and cannot prove
-##   Because of gap 1, "deck + tables + discards = 94" cannot be checked from
-##   public state.  What is asserted instead, and is enough to catch a card
-##   appearing twice or a draw past the end:
+## Deck conservation: what is asserted
 ##     * deck.size() stays within 0..94 and never grows inside a round;
-##     * visible cards (rows + held parachute + pending action) never exceed the
-##       number of draws since the round's fresh deck;
-##     * at every round boundary, visible + deck never exceeds each card's real
-##       supply (number N in N copies, 0 once, 3 actions of each kind, 2x+2,
-##       1x+6, 1x+10, 2x double);
+##     * after EVERY engine call, deck + rows + retired == 94 exactly, so a card
+##       that leaves the deck and reaches neither a row nor the pile is caught at
+##       the step that lost it (GameState.retired, added for this);
+##     * at every round boundary, each card kind/value is present in exactly its
+##       real supply across rows + retired + deck (number N in N copies, 0 once,
+##       3 actions of each kind, 2x+2, 1x+6, 1x+10, 2x double) — the equality is
+##       only possible because of the retired pile; the old bound was "≤ supply";
 ##     * no seat row ever holds a duplicate number, which is the same fact the
 ##       bust rule exists to enforce.
 ##
@@ -88,6 +87,12 @@ extends GutTest
 ##   mid-round → [deck] + [supply].  The unmutated engine passes with zero
 ##   problems, and the failure paths were exercised with hand-broken state so
 ##   every message formats.
+##   Seven more were run once the retired pile existed, all DETECTED: an opening
+##   Anchor/Squall, an opening Parachute, a drawn action awaiting its target, the
+##   busting duplicate and the busted row — each not retired → [cards] + [supply];
+##   a Parachute retired twice (the failure mode of retiring it at the wrong door,
+##   when spent rather than when drawn) → [cards] + [supply]; and a forced-draw
+##   action that stops reporting discarded_action → [draw].
 
 const TOTAL_CARDS := 94
 const SEED_BASE := 1000          # fixed, non-zero, never derived from the clock
@@ -99,7 +104,6 @@ const ROUND_GUARD := 500         # rounds before a game is called stuck (a real
 const STEP_GUARD := 4000         # engine calls per game, same purpose
 const PROFILES := [Bot.Profile.RECKLESS, Bot.Profile.BALANCED, Bot.Profile.CAUTIOUS]
 const BONUS_SUPPLY := {2: 2, 6: 1, 10: 1}
-const PARACHUTE_KEY := 500       # _key() of Card.parachute(): Kind.PARACHUTE * 100
 
 var _games: Array = []
 var _stats := {}
@@ -155,7 +159,14 @@ func test_deck_stays_within_bounds_and_is_never_drawn_past_empty() -> void:
 	_assert_no_tag("[deck]")
 
 
-func test_card_supply_is_conserved_as_far_as_public_state_shows() -> void:
+func test_every_card_is_accounted_for_after_every_engine_call() -> void:
+	## deck + rows + retired == 94, checked after every single engine call.
+	## This is the door the retired pile exists to close: before it, a card could
+	## leave the deck and be unobservable (see this file's header).
+	_assert_no_tag("[cards]")
+
+
+func test_per_kind_card_supply_is_exact() -> void:
 	_assert_no_tag("[supply]")
 
 
@@ -198,8 +209,11 @@ func test_corpus_actually_plays_both_action_cards() -> void:
 	assert_gte(_count("action_discarded"), 1,
 		"a pending action with no legal target is dropped")
 	assert_gte(_count("squall_forced_action_draw"), 1,
-		"a Squall target also turns up action cards (engine gap 2 up top: the "
-		+ "engine destroys them; this only proves the branch is exercised)")
+		"a Squall target also turns up action cards")
+	# Engine gap 2 used to mean this branch destroyed the card in silence; the
+	# corpus must still reach it, or the discard-with-log path is untested.
+	assert_gte(_count("squall_action_discarded"), 1,
+		"and every one of them is retired with a log line (~56 per run)")
 
 
 func test_corpus_actually_spends_parachutes() -> void:
@@ -322,9 +336,21 @@ func _run_game(seed_val: int, seats: int, offset: int, want_trace := false) -> D
 							chain = _check_draw(s, t, entry, chain, problems,
 									grants, spends, saved, ei == entries.size() - 1)
 							var forced: Card = entry["card"]
-							if forced != null and (forced.kind == Card.Kind.ANCHOR
-									or forced.kind == Card.Kind.SQUALL):
+							var flipped := forced != null and (forced.kind == Card.Kind.ANCHOR
+									or forced.kind == Card.Kind.SQUALL)
+							var reported := bool(entry.get("discarded_action", false))
+							if flipped != reported:
+								var fname := "?" if forced == null else forced.display_name()
+								_add(problems, "draw", "seat %d: forced %s discarded=%s, engine said %s"
+										% [t, fname, flipped, reported])
+							if flipped:
 								_track("squall_forced_action_draw")
+								# Engine gap 2 is closed: the card is retired and
+								# reported, the target never holds it as pending.
+								_track("squall_action_discarded")
+								if not s.retired.has(forced):
+									_add(problems, "cards", "seat %d: discarded %s is not in retired"
+											% [t, forced.display_name()])
 							if bool(entry["busted"]) and busted_at < 0:
 								busted_at = ei
 						# Three draws, and fewer only because the bust or an empty
@@ -349,7 +375,14 @@ func _run_game(seed_val: int, seats: int, offset: int, want_trace := false) -> D
 							_add(problems, "flag", "anchored seat %d is not banked-and-out" % t)
 				else:
 					_track("action_discarded")
+					var dropped: Card = s.pending_action
 					s.discard_action()
+					# A dropped action is not merely un-pending: the card is in
+					# the pile that keeps the deck conserved.
+					if not s.retired.has(dropped):
+						_add(problems, "cards",
+								"seat %d dropped %s, which is not in retired"
+								% [actor, dropped.display_name()])
 			GameState.Phase.ROUND_END:
 				_check_round_end(s, bank_score, totals_before, last_total, problems)
 				# Snapshot BEFORE next_round(), so a reset that clobbered a banked
@@ -546,6 +579,10 @@ func _check_squall_result(t: int, res: Dictionary, entries: Array, pre_deck: int
 	for e in entries:
 		if not (e is Dictionary):
 			_add(problems, "draw", "Squall result entry is not a Dictionary")
+		elif not (e as Dictionary).has("discarded_action"):
+			# Every entry carries the flag, so a frontend can print the whole
+			# list without a has() check.
+			_add(problems, "draw", "Squall result entry has no discarded_action")
 
 
 # ---------------------------------------------------------------- per-step / per-round checks
@@ -558,17 +595,17 @@ func _check_step(s: GameState, last_total: Array[int], last_deck: int,
 	if dsz > last_deck:
 		_add(problems, "deck", "deck grew from %d to %d inside the round"
 				% [last_deck, dsz])
-	var visible := 0
+	# Exact deck conservation.  The three terms are summed here rather than read
+	# from an engine helper, so a broken helper cannot hide a leak: a card is
+	# missing if the total is short and duplicated if it is long.
+	var rows := 0
 	for p in s.players:
-		visible += p.round_cards.size()
-		if p.parachute_held:
-			visible += 1
-	if s.pending_action != null:
-		visible += 1
-	var drawn := TOTAL_CARDS - dsz
-	if visible > drawn:
-		_add(problems, "deck", "%d cards visible after only %d draws"
-				% [visible, drawn])
+		rows += p.round_cards.size()
+	var accounted := dsz + rows + s.retired.size()
+	if accounted != TOTAL_CARDS:
+		var why := "conservation: deck %d + rows %d + retired %d = %d, not %d"
+		_add(problems, "cards", why % [dsz, rows, s.retired.size(), accounted,
+				TOTAL_CARDS])
 	if (s.pending_action != null) != (s.phase == GameState.Phase.ACTION_PENDING):
 		_add(problems, "flag", "pending=%s but phase=%d"
 				% [s.pending_action != null, s.phase])
@@ -692,23 +729,26 @@ func _check_round_end(s: GameState, bank_score: Array[int], totals_before: Array
 
 ## Full deck accounting.  Only runs at round boundaries: it walks the whole deck,
 ## which would dominate the runtime of a 186-game corpus if it ran per draw.
+## With the retired pile this can be an EXACT equality per card kind: rows +
+## retired + deck is the whole 94, so anything short or over is a lost or
+## duplicated card.  A held Parachute and a pending action are deliberately not
+## counted — their Cards are in `retired`, and counting the flag as well would
+## double them.
 func _check_supply(s: GameState, problems: Array[String]) -> void:
-	var seen := {}
+	var held := {}
 	for p in s.players:
 		for c in p.round_cards:
 			var k := _key(c)
-			seen[k] = int(seen.get(k, 0)) + 1
-		if p.parachute_held:
-			seen[PARACHUTE_KEY] = int(seen.get(PARACHUTE_KEY, 0)) + 1
-	if s.pending_action != null:
-		var ak := _key(s.pending_action)
-		seen[ak] = int(seen.get(ak, 0)) + 1
+			held[k] = int(held.get(k, 0)) + 1
+	for c in s.retired:
+		var rk := _key(c)
+		held[rk] = int(held.get(rk, 0)) + 1
 	var in_deck := {}
 	for c in s.deck.cards():
 		var dk := _key(c)
 		in_deck[dk] = int(in_deck.get(dk, 0)) + 1
 	var every := {}
-	for k in seen.keys():
+	for k in held.keys():
 		every[k] = true
 	for k in in_deck.keys():
 		every[k] = true
@@ -716,11 +756,11 @@ func _check_supply(s: GameState, problems: Array[String]) -> void:
 	# holding two copies of number 0 is a supply break even while both sit hidden.
 	for k in every.keys():
 		var sup := _supply(int(k) / 100, int(k) % 100)
-		var out := int(seen.get(k, 0))
+		var out := int(held.get(k, 0))
 		var total := out + int(in_deck.get(k, 0))
-		if total > sup:
+		if total != sup:
 			var where := "kind %d value %d" % [int(k) / 100, int(k) % 100]
-			_add(problems, "supply", "%s: %d visible + %d in deck > %d copies"
+			_add(problems, "supply", "%s: %d held + %d in deck != %d copies"
 					% [where, out, int(in_deck.get(k, 0)), sup])
 
 
