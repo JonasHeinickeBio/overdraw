@@ -13,6 +13,7 @@
 #                   exits 0, so it is not a gate by itself; --check-only exits
 #                   non-zero on a parse error.
 #   3. tests        GUT (vendored in addons/gut) over res://tests.
+#                   The exit code alone lies on Godot, so this greps the log too.
 #   4. GUI boot     godot --headless --quit-after 20 runs the real main scene:
 #                   scenes/main.tscn plus the whole programmatic UI in
 #                   scripts/ui/main.gd. Nothing else here touches that code.
@@ -95,13 +96,28 @@ if [ ! -d "$ROOT/tests" ]; then
 	echo "FAIL: tests/ is missing — nothing to run." >&2
 	exit 1
 fi
-if "$BIN" --headless --path "$ROOT" -s res://addons/gut/gut_cmdln.gd \
-	-gdir=res://tests -ginclude_subdirs -gexit; then
-	echo "PASS: GUT tests"
-else
-	echo "FAIL: GUT tests"
+# Engine and addon versions drift together (docs/BUILD.md): GUT 9.4.0 on Godot
+# 4.6+ logs "SCRIPT ERROR: ... gut_loader.gd:35" once per run because 4.6 removed
+# debug/gdscript/warnings/exclude_addons, and still exits 0 — a bare exit code
+# would ride that through green. So capture the run (tee, not redirect: stage 3
+# prints the test count) and gate on its contents as well. Nothing here is
+# allowed through: the pinned 4.3 + vendored 9.4.0 baseline logs zero of these.
+gut_log="$(mktemp "${TMPDIR:-/tmp}/overdraw-gut.XXXXXXXX")"
+gut_status=0
+"$BIN" --headless --path "$ROOT" -s res://addons/gut/gut_cmdln.gd \
+	-gdir=res://tests -ginclude_subdirs -gexit 2>&1 | tee "$gut_log" || gut_status=$?
+gut_errors="$(grep -E 'SCRIPT ERROR|USER ERROR|Parse Error' "$gut_log" || true)"
+rm -f "$gut_log"
+if [ "$gut_status" -ne 0 ]; then
+	echo "FAIL: GUT tests (godot exited $gut_status)"
 	exit 1
 fi
+if [ -n "$gut_errors" ]; then
+	echo "FAIL: GUT tests (exit code was clean, but the run logged errors)"
+	printf '%s\n' "$gut_errors" | sed 's/^/    | /'
+	exit 1
+fi
+echo "PASS: GUT tests"
 
 # ------------------------------------------------------------ GUI smoke (4/5)
 #
