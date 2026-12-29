@@ -6,6 +6,10 @@ extends SceneTree
 ##   ./overdraw cmd <command>...     # one-shot: run the commands, then exit
 ##   printf "new 1 2 42\nhit\n..." | ./overdraw
 ##
+## `sim <games> <bots> [seed] [csv|jsonl]` also exports one machine-readable line
+## per game (a csv `seed,winner,rounds,score_*` table or a jsonl object stream),
+## printed after the human summary, for balance tuning and CI trend tracking.
+##
 ## In one-shot mode the arguments after `cmd` are flattened and re-grouped by
 ## each command's arity, so `cmd "new 1 2 42" "status"` and `cmd new 1 2 42
 ## status` both work and an argument may itself be a command word (`action drop`).
@@ -38,7 +42,8 @@ commands:
                                round ends)
   autoall                      bot-play every seat (human included), rounds too,
                                until the game is over
-  sim <games> <bots> [seed]    run N bot-only games, report results
+  sim <games> <bots> [seed] [fmt] run N bot-only games, report results; fmt
+                                = csv|jsonl also prints per-game stats
   log [n]                      show last n log lines (default 15)
   json [on|off]                also print a machine-readable JSON line per command
   help                         this text
@@ -56,13 +61,24 @@ const COMMAND_WORDS := [
 ## argument is left out).  The one-shot splitter fills these before it lets the
 ## next command word start a new command, which is why `action drop` is one
 ## command — `drop` is the target — and not `action` followed by `drop`.
-const ARG_MAX := {"new": 3, "sim": 3, "log": 1, "action": 1, "json": 1}
+## `sim` reserves a fourth slot for the optional export format (`csv`/`jsonl`),
+## a word that follows its three integer arguments — see EXPORT_WORDS.
+const ARG_MAX := {"new": 3, "sim": 4, "log": 1, "action": 1, "json": 1}
 
 ## Commands whose arguments are all integers.  A command word is never an
 ## integer, so for these a command word always begins the next command:
 ## `sim 3 hit` is `sim 3` and then `hit`.  `action` is absent on purpose: its
 ## argument is a seat name, and a name can be any word, `drop` included.
+## `sim` is listed although its last slot is the export word: the splitter then
+## accepts an integer or one of EXPORT_WORDS for it (see _is_argument).
 const NUMERIC_ARGS := ["new", "sim", "log"]
+
+## Words `sim` accepts in its optional export-format slot, after the integers.
+## The one-shot splitter will not let a bare `csv` or `jsonl` start a new command
+## while that slot is still open, so `cmd sim 5 3 7 csv` stays one command even
+## unquoted.  Only these two words: an unrecognised trailing word is not a format
+## and so belongs to whatever command follows.
+const EXPORT_WORDS := ["csv", "jsonl"]
 
 ## Commands whose argument has to be one of a fixed set of words.  Without this
 ## `json` has one free-form slot and eats whatever follows it, so
@@ -387,8 +403,10 @@ func _bot_action() -> void:
 		card.display_name(), state.players[target].name])
 
 
-func _bot_for(idx: int) -> Bot:
+static func _bot_for(idx: int) -> Bot:
 	## Deterministic profile per seat: rotates reckless/balanced/cautious.
+	## Static so the sim's pure play loop (_run_sim_game) can reach it without a
+	## live CLI session; the interactive handlers call it the same way.
 	var profiles := [Bot.Profile.RECKLESS, Bot.Profile.BALANCED, Bot.Profile.CAUTIOUS]
 	return Bot.from_profile(profiles[idx % profiles.size()])
 
@@ -397,6 +415,11 @@ func _cmd_sim(parts: Array) -> void:
 	var games := _int_arg(parts, 1, 10)
 	var bots := _int_arg(parts, 2, 3)
 	var seed_val := _int_arg(parts, 3, 0)
+	# Optional 4th argument (a word, so it is taken as-is): the export format.
+	var fmt := String(parts[4]).to_lower() if parts.size() > 4 else ""
+	if not fmt.is_empty() and not EXPORT_WORDS.has(fmt):
+		print("usage: sim <games 1-10000> <bots 2-8> [seed] [csv|jsonl]")
+		return
 	if games < 1 or games > 10000 or bots < 2 or bots > 8:
 		print("usage: sim <games 1-10000> <bots 2-8> [seed]")
 		return
@@ -410,49 +433,143 @@ func _cmd_sim(parts: Array) -> void:
 	var completed := 0  ## games that actually reached GAME_OVER
 	var rounds_total := 0
 	var scores_total := 0
+	var rows: Array = []  ## per-game stats, one dict each (built only when exporting)
 	for g in range(games):
 		var names: Array[String] = []
 		for i in range(bots):
 			names.append("Bot %d" % (i + 1))  # same 1-based names as `new`
 		var s := GameState.new()
 		s.start_game(names, base + g)
-		var guard := 0
-		while s.phase != GameState.Phase.GAME_OVER and guard < 100000:
-			guard += 1
-			match s.phase:
-				GameState.Phase.TURN:
-					if _bot_for(s.current).decide_hit(s, s.current):
-						s.hit()
-					else:
-						s.stay()
-					if s.pending_action != null:
-						var t := Bot.choose_action_target(s, s.current)
-						if t >= 0:
-							s.use_action_on(t)
-						else:
-							s.discard_action()
-				GameState.Phase.ACTION_PENDING:
-					var t := Bot.choose_action_target(s, s.current)
-					if t >= 0:
-						s.use_action_on(t)
-					else:
-						s.discard_action()
-				GameState.Phase.ROUND_END:
-					s.next_round()
-				_:
-					break
+		# Play the whole game out, capturing each round's per-seat outcome, and
+		# build its export row.  `_run_sim_game` mutates `s` to GAME_OVER (see it).
+		var row := _run_sim_game(s, base + g)
 		if s.phase == GameState.Phase.GAME_OVER:
 			completed += 1
 			wins[s.winner] = wins.get(s.winner, 0) + 1
 			rounds_total += s.round_number
 			for p in s.players:
 				scores_total += p.total_score
+		if not fmt.is_empty():
+			rows.append(row)
 	print("sim: %d games (%d completed), %d bots — avg %.1f rounds, avg %.0f pts/player" % [
 		games, completed, bots,
 		float(rounds_total) / float(maxi(1, completed)),
 		float(scores_total) / float(maxi(1, completed * bots))])
 	for i in range(bots):
 		print("  Bot %d: %d wins" % [i + 1, wins.get(i, 0)])
+	# Machine-readable block, printed after the human summary so the summary stays
+	# the stable head of the stream and the export is a self-contained tail.
+	if not fmt.is_empty():
+		for line in _export_block(fmt, rows, bots):
+			print(line)
+
+
+## Static helpers for the sim export: pure functions of state, so a GUT test can
+## play a game, capture its outcomes and build a csv/jsonl block without driving
+## the CLI SceneTree loop (`_cmd_sim` calls exactly these).
+
+static func _run_sim_game(s: GameState, game_seed: int) -> Dictionary:
+	## Play `s` to GAME_OVER with the rotating per-seat bots, recording each
+	## round's per-seat outcome (busts/overdraws) as it ends, and return the game's
+	## export row (see _sim_stats_row).  Mutates `s`; a game that somehow hits the
+	## guard still returns a row (winner == -1), so N games give N rows.
+	var busts := []  ## per-seat rounds-busted count, across the whole game
+	var ods := []  ## per-seat rounds-with-overdraw count
+	for _i in range(s.players.size()):
+		busts.append(0)
+		ods.append(0)
+	var guard := 0
+	while s.phase != GameState.Phase.GAME_OVER and guard < 100000:
+		guard += 1
+		match s.phase:
+			GameState.Phase.TURN:
+				if _bot_for(s.current).decide_hit(s, s.current):
+					s.hit()
+				else:
+					s.stay()
+				if s.pending_action != null:
+					var t := Bot.choose_action_target(s, s.current)
+					if t >= 0:
+						s.use_action_on(t)
+					else:
+						s.discard_action()
+			GameState.Phase.ACTION_PENDING:
+				var t := Bot.choose_action_target(s, s.current)
+				if t >= 0:
+					s.use_action_on(t)
+				else:
+					s.discard_action()
+			GameState.Phase.ROUND_END:
+				# Record the round that just ended before next_round() clears the
+				# per-seat round flags.
+				_count_round_outcome(s, busts, ods)
+				s.next_round()
+			_:
+				break
+	if s.phase == GameState.Phase.GAME_OVER:
+		# The last round ended in GAME_OVER, so the ROUND_END branch never ran for
+		# it; the round flags are still intact here.
+		_count_round_outcome(s, busts, ods)
+	return _sim_stats_row(game_seed, s, busts, ods)
+
+
+static func _count_round_outcome(s: GameState, busts: Array, ods: Array) -> void:
+	## Add this round's per-seat outcomes to the running tallies `busts`/`ods`.
+	## Must be called at ROUND_END before next_round(), and once at GAME_OVER: the
+	## engine's round flags (busted, overdraw) still hold the finishing round's
+	## values there and are only cleared by the next round's reset.  It reads state,
+	## not the hit()/stay() result dicts, so a deck-exhausted draw (whose result has
+	## card == null) is irrelevant here.
+	for i in range(s.players.size()):
+		if s.players[i].busted:
+			busts[i] += 1
+		if s.players[i].overdraw:
+			ods[i] += 1
+
+
+static func _sim_stats_row(game_seed: int, s: GameState, busts: Array,
+		ods: Array) -> Dictionary:
+	## One game reduced to its export record.  `scores` is each seat's final total;
+	## `busts` and `overdraws` are the per-seat tallies `_count_round_outcome` built.
+	## A game that never reached GAME_OVER (only the guard could cause that) records
+	## winner == -1 but still gets a row, so N games always produce N rows.
+	var scores: Array = []
+	for p in s.players:
+		scores.append(p.total_score)
+	return {
+		"seed": game_seed,
+		"winner": s.winner,
+		"rounds": s.round_number,
+		"scores": scores,
+		"busts": busts,
+		"overdraws": ods,
+	}
+
+
+static func _csv_header(bots: int) -> String:
+	## `seed,winner,rounds,` then one `score_<seat>` column per seat (0-based).
+	var cols := PackedStringArray(["seed", "winner", "rounds"])
+	for i in range(bots):
+		cols.append("score_%d" % i)
+	return ",".join(cols)
+
+
+static func _stats_line_csv(row: Dictionary) -> String:
+	## One csv row: the three scalar columns then the per-seat scores, no quoting
+	## needed because every value is an integer and no field can hold a comma.
+	var fields: Array = [row["seed"], row["winner"], row["rounds"]]
+	fields.append_array(row["scores"])
+	var cols := PackedStringArray()
+	for x in fields:
+		cols.append(str(x))
+	return ",".join(cols)
+
+
+static func _stats_line_jsonl(row: Dictionary) -> String:
+	## One jsonl record: the whole row as a single compact JSON line, the same
+	## style as CliReport's per-command snapshot (see report.gd).
+	return JSON.stringify(row)
+
 
 
 func _cmd_log(parts: Array) -> void:
@@ -557,7 +674,9 @@ static func command_lines(tokens: PackedStringArray) -> Array[String]:
 			if COMMAND_WORDS.has(lower):
 				slots = int(ARG_MAX.get(lower, 0))
 				numeric = NUMERIC_ARGS.has(lower)
-				picks = ARG_WORDS.get(lower, [])
+				# `sim` has both integer slots and one trailing export word, so its
+				# last slot is constrained to EXPORT_WORDS (not an ARG_WORDS pick).
+				picks = EXPORT_WORDS if lower == "sim" else ARG_WORDS.get(lower, [])
 			else:
 				slots = -1  # unknown command: take its words as they come
 				numeric = false
@@ -576,15 +695,16 @@ static func _is_argument(word: String, slots: int, numeric: bool,
 	## Whether `word` continues the command being assembled instead of starting
 	## a new one.  `slots` < 0 marks an unknown command, which takes anything up
 	## to the next command word; `slots` == 0 means the command is complete;
-	## `numeric` and `picks` narrow what an open slot accepts.
+	## `numeric` and `picks` narrow what an open slot accepts.  A command with
+	## both (`sim`: integers then one export word) accepts either kind per slot.
 	if slots < 0:
 		return not COMMAND_WORDS.has(word.to_lower())
 	if slots == 0:
 		return false
+	if not picks.is_empty():
+		return (word.is_valid_int() and numeric) or picks.has(word.to_lower())
 	if numeric:
 		return word.is_valid_int()
-	if not picks.is_empty():
-		return picks.has(word.to_lower())
 	return true
 
 
@@ -633,6 +753,19 @@ func _int_arg(parts: Array, idx: int, fallback: int) -> int:
 	if parts.size() > idx and parts[idx].is_valid_int():
 		return parts[idx].to_int()
 	return fallback
+
+
+static func _export_block(fmt: String, rows: Array, bots: int) -> PackedStringArray:
+	## The machine-readable tail for a sim run, as whole lines ready to print:
+	## csv is a `seed,winner,rounds,score_0,…` header then one row per game;
+	## jsonl is one compact JSON object per game, no header.  (A GUT test builds the
+	## same thing from `_sim_stats_row` output, so it needn't drive the CLI loop.)
+	var out := PackedStringArray()
+	for row in rows:
+		out.append(_stats_line_csv(row) if fmt == "csv" else _stats_line_jsonl(row))
+	if fmt == "csv":
+		out.insert(0, _csv_header(bots))
+	return out
 
 
 func _fail(msg: String) -> void:

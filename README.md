@@ -141,7 +141,7 @@ trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
 | `next` | | Start the next round (only valid at round end). |
 | `auto` | | Hand the table to the bots: bot seats play themselves until a human seat is up or the round ends (then `next` resumes). |
 | `autoall` | | Bot-play everything, your seats included, rounds advancing automatically, until a winner. |
-| `sim <games> <bots> [seed]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. |
+| `sim <games> <bots> [seed] [csv\|jsonl]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the summary. |
 | `log [n]` | | Print the last `n` engine log lines (default 15, the engine keeps the last 500). |
 | `json [on\|off]` | | Toggle machine-readable output. With it on, every game command also prints one compact JSON object — `{"cmd", "ok", "error", "state"}` — on its own line, after its human output. Bare `json` flips it; off by default. |
 | `help` | | The command list. |
@@ -223,6 +223,32 @@ it, minus the wrapping), that `state` is:
 ```
 
 On stdout the whole object is one line. `state` is `null` before the first `new`.
+
+### Per-game stats export
+
+`sim` is for balance tuning and CI trend tracking, so its summary can be
+followed by machine-readable rows.  `sim <games> <bots> [seed] csv` prints a
+`seed,winner,rounds,score_*` table and `... jsonl` prints one JSON object per
+game, in both cases **after** the usual human summary (which is always printed).
+`winner` is the 0-based seat index (`-1` if a game did not reach a winner) and
+`seed` is that game's own seed (`seed`, `seed+1`, … — one per game).  jsonl
+objects add per-seat `busts` and `overdraws` counts across the game.  Nothing is
+emitted without the flag, so existing output is unchanged.
+
+```bash
+$ ./overdraw cmd sim 3 3 7 csv
+sim: 3 games (3 completed), 3 bots — avg 9.7 rounds, avg 194 pts/player
+  Bot 1: 0 wins
+  Bot 2: 0 wins
+  Bot 3: 3 wins
+seed,winner,rounds,score_0,score_1,score_2
+7,2,9,200,136,207
+8,2,11,205,201,215
+9,2,9,200,174,209
+
+$ ./overdraw cmd sim 3 3 7 jsonl | tail -1   # the object for the 3rd game
+{"busts":[2,3,1],"overdraws":[0,0,0],"rounds":9,"scores":[200,174,209],"seed":9,"winner":2}
+```
 
 ---
 
