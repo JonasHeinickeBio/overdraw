@@ -32,6 +32,22 @@ Changes merged to `main` after the `v0.2.3` tag, not yet in a release.
   wrote. `docs/BUILD.md` gains "The web shell contract", including the measured
   ladder behind each source expression and the one thing not claimed: this build is
   not an installable PWA. (#73)
+- The menu keeps its own settings. Seats, humans, seed and the Sound switch are
+  written to `user://overdraw.cfg` when START is pressed and read back on the next
+  run, so replaying a seed no longer means retyping it and a hotseat table does not
+  have to be set up again every time. Nothing unusable is fatal: a file that is
+  missing, corrupt or holding a value of the wrong type leaves the shipped defaults
+  standing, and a value out of range clamps to what its control allows. It stays
+  quiet in either case, because an engine error on stderr is a failed GUI stage. Only
+  those four settings are kept — a game in progress still lives nowhere but the
+  engine. `docs/RULES.md` §12.1. (#72)
+- The table answers the keyboard. **Space** draws (HIT) and **Enter** does the one
+  thing the screen is asking for — READY at a hotseat hand-off, NEXT ROUND at the end
+  of a round, otherwise bank — and on the menu Enter is START while no game is
+  running. Both keys go through the same handlers the buttons are wired to, so the
+  pass-device gate of §9 guards a key press as well as a click, and a press aimed at
+  a focused button or a seed field being typed into belongs to that control.
+  `docs/RULES.md` §12.2. (#72)
 
 ## [0.2.3] - 2026-12-30
 
