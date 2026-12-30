@@ -104,11 +104,11 @@ godot --path .          # or open project.godot in the editor and press F5
 Pick the number of seats (2–8), how many of them are humans sharing this device
 (1 = you against bots, which is the default), set a seed (0 = random) and press
 **START**. Bots play themselves with a short delay so turns stay readable; "How
-to play" repeats the rules in-game. Local hotseat (pass-and-play) for 2-4
-players: the table shows only the hand of the player whose turn it is and asks
-for a READY press every time the device changes hands. Optional UI sound cues (a
-menu **Sound** switch, off by default) are synthesised at load, so the game ships
-no audio files.
+to play" opens the rules as a card on the menu, and **Close** puts the menu back.
+Local hotseat (pass-and-play) for 2-4 players: the table shows only the hand of
+the player whose turn it is and asks for a READY press every time the device
+changes hands. Optional UI sound cues (a menu **Sound** switch, off by default)
+are synthesised at load, so the game ships no audio files.
 
 ### Prebuilt builds
 

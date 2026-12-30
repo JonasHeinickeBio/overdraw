@@ -63,6 +63,7 @@ func _drive() -> void:
 	# in the shipped web build (issue #20). `tests/test_ui_picking.gd` clicks for real.
 	_check(ui.menu.visible and not ui.table_root.visible,
 		"the menu is what the player first sees, and it is not covered")
+	_how_to_play(ui)
 	_start(ui)
 	_round_with_hit(ui)
 	_round_with_stay(ui)
@@ -71,6 +72,46 @@ func _drive() -> void:
 	_sound_cues(ui)
 	_check(ui.state.log.size() > 0, "the engine log grew")
 	_check(ui.last_log_index > 0, "the UI log panel synced with the engine log")
+
+
+func _how_to_play(ui) -> void:
+	## The menu's rules card, driven from the MENU, which is where the player presses
+	## the button. This step used to assert that `_show_rules()` wrote its text into
+	## `message_label` — and that passed while the player saw nothing, because that
+	## label lives inside the table layer, hidden until START. Writing a string is not
+	## showing a string, so the checks are now `is_visible_in_tree()` on the control
+	## the player reads plus an explicit walk of its ancestors: a rules card parked
+	## under any hidden layer fails here instead of shipping.
+	_check(not ui.rules_panel.is_visible_in_tree(), "the rules card starts closed")
+	_check(_hidden_ancestor(ui, ui.rules_panel) == "", "the closed card is not tucked in a layer")
+	ui._show_rules()
+	_check(ui.rules_label.text.contains("OVERDRAW"), "'How to play' writes the rules text")
+	_check(ui.rules_label.is_visible_in_tree(), "the rules text is on screen, not just in a label")
+	_check(_hidden_ancestor(ui, ui.rules_label) == "",
+		"no ancestor hides the rules text (hidden by '%s')"
+		% _hidden_ancestor(ui, ui.rules_label))
+	_check(not ui.table_root.visible, "showing the rules does not uncover the table layer")
+	_check(not ui.menu_center.is_visible_in_tree(), "the card replaces the menu body")
+	ui._hide_rules()
+	_check(not ui.rules_panel.is_visible_in_tree(), "Close hides the rules card")
+	_check(ui.menu_center.is_visible_in_tree(), "Close returns to the menu")
+	_check(ui.menu.visible and not ui.table_root.visible,
+		"the player is back on the visible menu")
+
+
+func _hidden_ancestor(root_node: Node, c: Control) -> String:
+	## The name of the first hidden ancestor of `c`, walking up to `root_node`
+	## inclusive ("" when none is). `is_visible_in_tree()` already folds this in;
+	## naming the layer is what makes a failure readable, and this is the assertion
+	## that catches the shipped bug — a visible label inside a hidden layer.
+	var node: Node = c.get_parent()
+	while node != null:
+		if node is Control and not (node as Control).visible:
+			return node.name
+		if node == root_node:
+			return ""
+		node = node.get_parent()
+	return ""
 
 
 func _start(ui) -> void:
@@ -99,8 +140,6 @@ func _start(ui) -> void:
 	_check(_opponents_listed(ui) == ["Bot 1", "Bot 2"],
 		"on the human's turn the row lists the rivals, not the seat whose hand is "\
 		+ "shown (got %s)" % ", ".join(_opponents_listed(ui)))
-	ui._show_rules()
-	_check(ui.message_label.text.contains("OVERDRAW"), "'How to play' writes the rules text")
 
 
 func _round_with_hit(ui) -> void:

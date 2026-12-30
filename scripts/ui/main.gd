@@ -27,6 +27,16 @@ const CARD_COLORS := {
 
 var state: GameState = null
 var menu: VBoxContainer
+## The stacked menu body (title, options, START, "How to play"), hidden while the
+## rules card is up. A member so `_show_rules`/`_hide_rules` can swap the two.
+var menu_center: CenterContainer
+## The rules card the menu's "How to play" button shows. It lives in the menu
+## layer (`center`, the CenterContainer that stacks the menu), never in the table's
+## `message_label`: that label is inside `table_root`, which is hidden while the
+## menu is up, so writing the rules there painted nothing at all.
+var rules_panel: PanelContainer
+var rules_label: Label
+var rules_close: Button
 ## The table layer is two nodes and the members name them separately: `table_root`
 ## is the full-screen container that is shown and hidden as a layer, `table` is the
 ## inner VBox that owns the five rows and is what every rebuild adds children to.
@@ -96,12 +106,12 @@ func _build_menu() -> void:
 	menu.add_theme_constant_override("separation", 14)
 	add_child(menu)
 
-	var center := CenterContainer.new()
-	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	menu.add_child(center)
+	menu_center = CenterContainer.new()
+	menu_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	menu.add_child(menu_center)
 	var inner := VBoxContainer.new()
 	inner.add_theme_constant_override("separation", 14)
-	center.add_child(inner)
+	menu_center.add_child(inner)
 
 	var title := Label.new()
 	title.text = "O V E R D R A W"
@@ -143,6 +153,88 @@ func _build_menu() -> void:
 	rules.flat = true
 	rules.pressed.connect(_show_rules)
 	inner.add_child(rules)
+
+	_build_rules_card()
+
+
+## The rules card, built inside the menu layer and hidden until "How to play" is
+## pressed. It cannot be the table's `message_label`: that label lives under
+## `table_root`, which `_ready()` hides while the menu is up, so writing the rules
+## there changed no pixels at all (found by the web click gate). Hiding the menu
+## body and showing this card keeps the swap inside one layer, so the table layer
+## stays hidden and the root's four children (`tests/test_ui_picking.gd`) are
+## unchanged.
+func _build_rules_card() -> void:
+	rules_panel = PanelContainer.new()
+	rules_panel.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	rules_panel.custom_minimum_size = Vector2(760, 0)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = PANEL
+	sb.corner_radius_top_left = 10
+	sb.corner_radius_top_right = 10
+	sb.corner_radius_bottom_left = 10
+	sb.corner_radius_bottom_right = 10
+	sb.content_margin_left = 24.0
+	sb.content_margin_right = 24.0
+	sb.content_margin_top = 20.0
+	sb.content_margin_bottom = 20.0
+	rules_panel.add_theme_stylebox_override("panel", sb)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	rules_panel.add_child(box)
+
+	var head := Label.new()
+	head.text = "HOW TO PLAY"
+	head.add_theme_font_size_override("font_size", 26)
+	head.modulate = ACCENT
+	head.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(head)
+
+	rules_label = Label.new()
+	rules_label.text = _rules_text()
+	rules_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rules_label.add_theme_font_size_override("font_size", 16)
+	rules_label.modulate = TEXT
+	rules_label.custom_minimum_size = Vector2(700, 0)
+	box.add_child(rules_label)
+
+	rules_close = Button.new()
+	rules_close.text = "Close"
+	rules_close.custom_minimum_size = Vector2(160, 40)
+	rules_close.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	rules_close.pressed.connect(_hide_rules)
+	box.add_child(rules_close)
+
+	rules_panel.visible = false
+	menu.add_child(rules_panel)
+
+
+## The rules the card shows. The short form of `docs/RULES.md`, which stays the
+## full rulebook; the target line reads `GameState.TARGET_SCORE` rather than a
+## literal so the card cannot drift from the engine.
+func _rules_text() -> String:
+	return (
+		"Each round: everyone gets 1 card, then takes turns drawing (HIT) or banking (STAY).\n" +
+		"Draw a number you already hold and you BUST — round lost (Parachute cancels one).\n" +
+		"7 unique numbers = OVERDRAW: +15 bonus, keep playing.\n" +
+		"Anchor forces a rival to bank. Squall forces a rival to draw 3. Score = (numbers+bonuses) x2? +15?.\n" +
+		"First to %d points wins." % GameState.TARGET_SCORE)
+
+
+## The handler the menu's "How to play" button is wired to: show the card, and hide
+## the menu body it replaces. The card is a child of the menu layer, so the table
+## layer stays hidden throughout — the old handler wrote this text into
+## `message_label`, inside that hidden layer, so the click changed no pixels.
+func _show_rules() -> void:
+	menu_center.visible = false
+	rules_panel.visible = true
+
+
+## The handler the card's Close button is wired to: the menu exactly as it was.
+func _hide_rules() -> void:
+	rules_panel.visible = false
+	menu_center.visible = true
 
 
 var players_spin: SpinBox
@@ -198,15 +290,6 @@ func _on_sound_toggled(on: bool) -> void:
 		sound.muted = not on
 
 
-func _show_rules() -> void:
-	message_label.text = (
-		"Each round: everyone gets 1 card, then takes turns drawing (HIT) or banking (STAY).\n" +
-		"Draw a number you already hold and you BUST — round lost (Parachute cancels one).\n" +
-		"7 unique numbers = OVERDRAW: +15 bonus, keep playing.\n" +
-		"Anchor forces a rival to bank. Squall forces a rival to draw 3. Score = (numbers+bonuses) x2? +15?.\n" +
-		"First to %d points wins." % GameState.TARGET_SCORE)
-
-
 func _on_start() -> void:
 	var total := int(players_spin.value)
 	var seed_val := int(seed_spin.value)
@@ -229,6 +312,10 @@ func _on_start() -> void:
 	# `refresh()`, so without this the previous game's last line ("*** X WINS ***")
 	# stayed on screen behind the fresh table.
 	message_label.text = ""
+	# Same reason for the menu's own state: START is only reachable with the menu
+	# showing, so the rules card is closed here — and if the card was left open by
+	# a driver that presses handlers, the menu body comes back for the next game.
+	_hide_rules()
 	menu.visible = false
 	table_root.visible = true
 	refresh()
