@@ -21,9 +21,14 @@ Changes merged to `main` after the `v0.2.0` tag, not yet in a release.
   reference drifts from `cli.gd` (`tests/test_readme_commands.gd`). (#44)
 - Wall-clock runtime budget on the GUT stage of `tools/check.sh`, overridable
   via `GUT_BUDGET_SECS` (default 45 s), so slow-but-green creep is a red gate. (#45)
-- Native exported-CLI mode — running the headless agent CLI from the exported
-  binary, which Godot 4.6+ cannot do via `-s/--script` (tracked in issue #43).
-  *(in flight, not yet merged)*
+- Native exported-CLI mode: the release binary runs the headless agent CLI
+  itself (`./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd autoall`, or
+  `++ --cli` with piped stdin), because Godot 4.6+ export templates ignore
+  `-s/--script` and silently boot the main scene. The command engine moved out of
+  `scripts/cli/cli.gd` into `CliSession` (`scripts/cli/cli_session.gd`), which
+  returns its text instead of printing it, so both front ends print the same
+  transcript and it is now testable in-process (`tests/test_cli_session.gd`,
+  `tests/test_cli_runner.gd`). Closes #43.
 
 ### Continuous integration
 

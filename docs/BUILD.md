@@ -30,27 +30,46 @@ so headless works with no display server:
 chmod +x overdraw.x86_64 && ./overdraw.x86_64                                        # the game (needs a display)
 ./overdraw.x86_64 --headless --quit-after 5                                          # ...and it boots, with no display
 sha256sum -c overdraw.x86_64.sha256
-godot --headless --main-pack "$PWD/overdraw.x86_64" -s res://scripts/cli/cli.gd \
-  -- cmd "new 1 2 42" status                                                         # the agent CLI, from the pack
+./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd status                       # the agent CLI, natively
+printf 'new 1 2 42\nautoall\n' | ./overdraw.x86_64 --headless ++ --cli                # ...or a whole piped session
 ```
 
-The last line needs a Godot 4.8 *editor* binary, and that is an engine change, not
-a build mistake: `godot --help`'s own availability legend demoted `-s, --script`
-from **R** ("available in editor builds, debug export templates and release export
+The CLI lines need no Godot install — the binary *is* the CLI. `++` starts the
+user-argument list (everything after it reaches `OS.get_cmdline_user_args()`),
+`--headless` is required wherever there is no display because an export creates its
+window before any script runs, and `--cmd <line>` takes one command line per flag
+while `--cli` reads command lines from stdin. `--cmd=<line>`, a bare `--` in place
+of `++`, and the unflagged `++ cmd new 1 2 42 status` spelling all work too; see
+[README's CLI section](../README.md#cli-headless) for the command set, which is the
+same one `./overdraw` runs. Output is byte-identical between the two routes, so a
+script written against the wrapper works against the shipped asset unchanged. Exit
+status is 0 only when every command succeeded; a rejected or unknown command exits
+1 after printing why.
+
+Two engine facts sit behind that, and neither is a build mistake. Godot **4.6**
+demoted `-s, --script` in `godot --help`'s own availability legend from **R**
+("available in editor builds, debug export templates and release export
 templates") to **X** ("only available in editor builds, and export templates
-compiled with `disable_path_overrides=false`") in **4.6** — measured across the
+compiled with `disable_path_overrides=false`") — measured across the
 4.3/4.4.1/4.5.2/4.6.3/4.7.2/4.8 editors, the letter flips between 4.5.2 and 4.6.3 —
 and official export templates are not compiled that way. An exported binary from
-4.6 up therefore ignores `-s` silently and runs `run/main_scene` instead. Give the
-pack to an editor build with `--main-pack`, which reads the game data out of the
-exported file; that is the strongest spelling left. On 4.3–4.5 the old
-`./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd ...` did work, and
-the release workflow's smoke step used it until the 4.8 bump.
+4.6 up ignores `-s` silently and runs `run/main_scene` instead. That is why the CLI
+is now a mode of the main scene (`scripts/cli/cli_runner.gd`) rather than a script
+the launcher is pointed at. On 4.3–4.5 `./overdraw.x86_64 --headless -s
+res://scripts/cli/cli.gd -- cmd ...` did work, and before this native route existed
+the only way to drive a 4.8 export was to hand the pack to an editor build with
+`godot --headless --main-pack "$PWD/overdraw.x86_64" -s res://scripts/cli/cli.gd`,
+which needs both the binary and an engine install.
 
 That is the difference from the in-repo `./overdraw` wrapper, which is not a
 build: it execs a Godot binary (`$GODOT`, else `godot`/`godot4`) against the
 checkout. Use the exported binary where the engine is not installed, the wrapper
 while developing. GitHub drops the exec bit on release downloads, hence `chmod`.
+
+A run of the exported CLI ends with the engine's own exit-time resource-leak report
+(`ERROR: 2 RID allocations of type … leaked at exit` and friends) on stdout. Those
+lines are the engine's, not the CLI's, and a clean headless boot prints them too;
+`tools/check.sh` and the release smoke step filter exactly that line shape.
 
 ## Web (HTML5) build
 
@@ -76,6 +95,12 @@ directly, which is what itch.io wants and what a Pages `docs/` folder wants.
 ```bash
 cd export/web && python3 -m http.server 8000     # then open http://localhost:8000
 ```
+
+**The CLI is not in the web build, and cannot be.** A browser page gets no command
+line and no stdin, so there is nothing for `scripts/cli/cli_runner.gd` to read;
+`++ --cmd` is a native-export feature (Linux, Windows, macOS). The rules engine
+underneath it is the same one the web game plays, so a driver that needs the CLI
+against a browser build should drive the UI instead.
 
 Any plain static host works (GitHub Pages, itch.io, `python3 -m http.server`).
 

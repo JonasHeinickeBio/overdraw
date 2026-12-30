@@ -2,12 +2,16 @@
 
 The canonical rulebook for Overdraw, transcribed from the shipped rules engine.
 Citations are `file:line` in `scripts/core/` (`card.gd`, `deck.gd`, `player.gd`,
-`game_state.gd`, `bot.gd`), plus `scripts/cli/cli.gd` and `scripts/ui/main.gd`
-where a limit lives in a frontend. Verified against `main` at `8e6e887` (engine
-`game_state.gd` still the post-PR-#22 `retired`-pile engine; the `cli.gd` cites
-below `_cmd_action` were re-derived after PR #37 unified the Squall transcript
-render for bot turns, and the toolchain is now Godot 4.8 / GUT 9.7.1 per PR #38,
-which changes no rule). Where
+`game_state.gd`, `bot.gd`), plus `scripts/cli/cli_session.gd` and
+`scripts/ui/main.gd` where a limit lives in a frontend. Verified against `main` at
+`8e6e887` (engine `game_state.gd` still the post-PR-#22 `retired`-pile engine; the
+`cli_session.gd` cites below `_cmd_action` were re-derived after PR #37 unified the
+Squall transcript render for bot turns, and the toolchain is now Godot 4.8 / GUT
+9.7.1 per PR #38, which changes no rule). The CLI citations were re-derived a second
+time when the command engine moved out of `cli.gd` into `CliSession`
+(`scripts/cli/cli_session.gd`), which is where the headless CLI's rules live now:
+both front ends print the same `cli_session.gd` output, so a line range there is
+what a citation means. Where
 this document and the short README summary differ in wording, this document and
 the code are authoritative.
 
@@ -31,7 +35,7 @@ banked points carry across rounds.
 | Constraint | Value | Source |
 |---|---|---|
 | Minimum seats | 2 | `game_state.gd:54` (`assert(player_names.size() >= 2)`) |
-| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli.gd:202-204`; UI seat spinner 2–8, default 3, `main.gd:133` |
+| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:269-271`; UI seat spinner 2–8, default 3, `main.gd:133` |
 | Teams | None — every seat plays for itself | `player.gd` holds one `total_score` per seat |
 
 Every rule below is seat-count agnostic; only the dealer rotation (`§3.2`) and
@@ -124,7 +128,7 @@ Counts are pinned individually by `tests/test_deck.gd:62-96`.
 Display names come from `Card.display_name()` (`card.gd:68-82`): numbers print
 as `10`, bonuses as `+6`, the multiplier as `x2`, actions as `Anchor`, `Squall`,
 `Parachute`. All information in the engine is public — `status` prints every
-seat's row, its held Parachute, and its Overdraw flag (`cli.gd:216-241`), and
+seat's row, its held Parachute, and its Overdraw flag (`cli_session.gd:283-308`), and
 the remaining deck composition is computable (`deck.gd:56-63`).
 
 ---
@@ -360,9 +364,9 @@ the same seat keeps the turn until it chooses.
   so neither dropping it nor playing it moves anything between piles — it only
   clears the `pending_action` pointer, because the card was never on a row.
 - If no legal target exists (every rival already banked or busted), dropping is
-  the only option; the bot does exactly that (`cli.gd:390-394`).
+  the only option; the bot does exactly that (`cli_session.gd:457-461`).
 - In the CLI, `action <n|name>` plays it and `drop` discards it; `action` with no
-  argument lets the bot heuristic pick the target (`cli.gd:292-294`).
+  argument lets the bot heuristic pick the target (`cli_session.gd:359-361`).
 - **An Anchor/Squall a Squall's forced draw turns up is discarded on the spot**
   (`game_state.gd:177-189`). The target is not on turn and the single
   `pending_action` slot belongs to the actor, so handing the card over would move
@@ -468,7 +472,7 @@ winner finishes around 208 points (`Appendix A.3`).
 | **Overdraw then a later duplicate** | Busts as normal (the flag gives no protection); a held Parachute still saves it | `game_state.gd:227-237` |
 | **Empty row at STAY** (opening discarded, stays at once) | Banks **0** — legal, scores nothing, and the seat is out of the round | `player.gd:40-45`, `tests/test_scoring.gd:50-56`, `game_state.gd:138-145` |
 | **Pending action and turn order** | The turn cannot pass while an action is pending, so an action can never be handed to the next seat, and a round can never end with one unresolved | `game_state.gd:125-129`, `game_state.gd:273-274` |
-| **HIT/STAY while `ACTION_PENDING`, or after `ROUND_END`** | Engine assertion — the frontends check the phase first and print `not your turn to draw (phase: …)` | `game_state.gd:116`, `game_state.gd:140`, `cli.gd:710-717` |
+| **HIT/STAY while `ACTION_PENDING`, or after `ROUND_END`** | Engine assertion — the frontends check the phase first and print `not your turn to draw (phase: …)` | `game_state.gd:116`, `game_state.gd:140`, `cli_session.gd:776-783` |
 | **Fewer than two seats** | Rejected at game start (`assert`); a 1-seat game is not possible | `game_state.gd:54` |
 | **Log length** | The engine keeps the last 500 log lines (`LOG_LIMIT`), dropping the oldest. Display-only: it never affects the game state | `game_state.gd:24`, `game_state.gd:311-314` |
 | **Card conservation (hard invariant)** | Inside a round, `deck.size() + (cards on all rows) + retired.size() == 94` at every point — no card is ever lost or created. The `retired` pile (see `§2`) is what makes this hold, and the fuzz harness checks the sum after **every** engine call | `game_state.gd:36-48`, `tests/test_engine_fuzz.gd:601-608` |
@@ -519,11 +523,11 @@ as `RECKLESS`; the same row at `total_score = 150` hits.
 **Action targeting** (`choose_action_target`, `bot.gd:52-65`): the in-play
 opponent with the highest `round_score()` (strict `>`, so the lowest seat index
 wins a tie); `-1` when no rival is in play, and the bot then **drops** the card
-(`cli.gd:390-394`). Bots use the same rule for Anchor and Squall.
+(`cli_session.gd:457-461`). Bots use the same rule for Anchor and Squall.
 
 **Seat assignment:** the CLI gives seats a deterministic rotation of the three
 profiles — seat `i` gets `RECKLESS, BALANCED, CAUTIOUS` cyclically
-(`cli.gd:405-410`).
+(`cli_session.gd:472-477`).
 
 ### A.3 Measured balance
 
@@ -596,7 +600,7 @@ the CLI and the tests all drive the identical game.
   cosmetic; and no rule reads wall-clock time, seat names, or display state.
 - **`sim` batching:** `_cmd_sim` derives one `base` per run — the given seed, or
   the clock when seed `0` was asked for — and seeds game *i* with `base + i`
-  (`cli.gd:430`, `cli.gd:441`). So the games in one `sim` run always differ, and
+  (`cli_session.gd:497`, `cli_session.gd:508`). So the games in one `sim` run always differ, and
   a **non-zero** seed base makes the whole batch reproducible while `0` stays
   random per run. Earlier builds passed `0` straight through, which reseeded from
   the clock per game and made a run collapse onto one deal (fixed in `1f9bc26`;

@@ -115,12 +115,16 @@ are synthesised at load, so the game ships no audio files.
 [Releases](https://github.com/JonasHeinickeBio/overdraw/releases) carries two
 prebuilt builds: the Linux x86_64 binary, and `overdraw-web-<tag>.zip` — the same
 game compiled to WebAssembly. Unzip that one, serve the folder
-(`python3 -m http.server`) and open `index.html`. [docs/BUILD.md](docs/BUILD.md)
+(`python3 -m http.server`) and open `index.html`. The Linux binary is also the
+agent CLI: it takes commands with no Godot install (see
+[CLI (headless)](#cli-headless)). [docs/BUILD.md](docs/BUILD.md)
 covers how both are made, how to verify them, and what is not wired up yet.
 
 ### CLI (headless)
 
-The `./overdraw` wrapper is the same game without a window:
+Two front ends run the same command set: `./overdraw` in a checkout (needs a Godot
+install), and the release binary on its own (needs nothing). Both print the same
+transcript, byte for byte.
 
 ```bash
 ./overdraw                              # stdin session (pipe commands in, or type + Ctrl-D)
@@ -134,6 +138,22 @@ The wrapper resolves the binary in this order: `$GODOT`, then `godot`, then
 `godot4` on `PATH`, then runs
 `godot --headless --path <repo> -s res://scripts/cli/cli.gd -- <your args>`. The
 trailing `--` matters: everything after it reaches `OS.get_cmdline_user_args()`.
+
+The [release binary](docs/BUILD.md) is the same CLI with no engine install — `++`
+starts its user-argument list, one `--cmd` per command line, or `--cli` to read
+them from stdin:
+
+```bash
+./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd autoall
+printf 'new 1 2 42\nautoall\n' | ./overdraw.x86_64 --headless ++ --cli
+```
+
+`--headless` is required wherever there is no display: an export opens its window
+before any script runs, so the CLI cannot drop to headless by itself. One command
+line per `--cmd` (`--cmd=<line>` works too), and the exit status is 1 when any
+command failed, so a script can tell a good run from one that printed a complaint.
+Everything below — the command table, the quoting rules, `json` mode — is shared by
+both front ends.
 
 > In `cmd` mode quoting is optional: a command word starts a new command, so
 > `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
@@ -298,10 +318,10 @@ is that one line shape, nothing else, and the count is echoed on the PASS line).
 
 Tests run under [GUT](https://github.com/bitwes/Gut) 9.7.1, vendored in
 `addons/gut/` (no submodule — the vendored GUT tracks the engine, and 9.7.1 is
-the release that loads on Godot 4.8). That is **156 tests / 4917 asserts across
-13 scripts at this revision**; `tools/check.sh` stage 3 prints the live count, and
-it grows with every PR. GUT only picks up files named `test_*.gd` under
-`res://tests`. To run it directly:
+the release that loads on Godot 4.8). The suite carries no committed count on
+purpose: `tools/check.sh` stage 3 prints the live number of tests, asserts and
+scripts, and it grows with every PR. GUT only picks up files named `test_*.gd`
+under `res://tests`. To run it directly:
 
 ```bash
 godot --headless --editor --quit --path .      # once, to build the class_name cache
@@ -311,12 +331,15 @@ godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
 
 One of those scripts guards this file rather than the game:
 `tests/test_readme_commands.gd` parses the [CLI command reference](#cli-command-reference)
-table and the fenced `json` example above and compares them against what `cli.gd`'s
-`HELP` prints and `CliReport.snapshot()` returns — command words and aliases, each
-command's argument slots (including the optional ones, which is how `sim`'s
-`csv|jsonl` and `json`'s `on|off` stay documented), and the `state` keys. Writing a
-command in one place and not the other fails the gate instead of quietly
-misleading whoever reads it first.
+table and the fenced `json` example above and compares them against what
+`cli_session.gd`'s `HELP` prints and `CliReport.snapshot()` returns — command words
+and aliases, each command's argument slots (including the optional ones, which is
+how `sim`'s `csv|jsonl` and `json`'s `on|off` stay documented), and the `state` keys.
+Writing a command in one place and not the other fails the gate instead of quietly
+misleading whoever reads it first. The transcript both front ends print is guarded
+too: `tests/test_cli_session.gd` pins what each command returns, and
+`tests/test_cli_runner.gd` pins the argument rule that decides whether an exported
+binary shows the game or the CLI.
 
 ---
 
@@ -338,7 +361,10 @@ overdraw/
 │   │   ├── player.gd       # per-player round + total state and scoring (PlayerState)
 │   │   ├── game_state.gd   # the state machine: phases, turns, rounds (GameState)
 │   │   └── bot.gd          # expected-value push-your-luck AI (Bot)
-│   ├── cli/cli.gd          # headless CLI frontend (SceneTree script)
+│   ├── cli/cli_session.gd  # the CLI command engine (returns text; no printing)
+│   ├── cli/cli.gd          # dev-route frontend: a `-s` SceneTree printer
+│   ├── cli/cli_runner.gd   # exported-binary frontend (native `++ --cmd` route)
+│   ├── cli/report.gd       # the `json` mode snapshot (CliReport)
 │   ├── tools/ui_smoke.gd   # headless UI driver used by the gate (not gameplay code)
 │   ├── tools/capture_shots.gd  # README screenshot generator (needs a display)
 │   └── ui/main.gd          # Godot frontend (menu + table, built in code)
@@ -356,7 +382,8 @@ overdraw/
   game scriptable, and it is what makes the tests headless.
 - Add a rule change by editing `scripts/core`, then extend the CLI output and the
   tests; the UI reads the same state and needs no parallel implementation.
-- `class_name` globals (`Card`, `Deck`, `PlayerState`, `GameState`, `Bot`) only
+- `class_name` globals (`Card`, `Deck`, `PlayerState`, `GameState`, `Bot`,
+  `CliSession`) only
   resolve after the project has been imported once
   (`godot --headless --editor --quit --path .`). A fresh clone must do that
   before the CLI or tests will run.
