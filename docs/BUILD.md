@@ -19,7 +19,7 @@ godot --headless --editor --quit --path .   # import first: the export needs .go
 mkdir -p build && godot --headless --path . --export-release "Linux/X11" build/overdraw.x86_64
 ```
 
-**Assets:** `overdraw.x86_64` (~66 MB, `embed_pck=true` so the game data lives in
+**Assets:** `overdraw.x86_64` (~76 MB on 4.8, `embed_pck=true` so the game data lives in
 the binary — no separate `.pck`) and `overdraw.x86_64.sha256`. `tests/` and
 `addons/gut/` are excluded from the export.
 
@@ -28,9 +28,24 @@ so headless works with no display server:
 
 ```bash
 chmod +x overdraw.x86_64 && ./overdraw.x86_64                                        # the game (needs a display)
-./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd "new 1 2 42" status   # the agent CLI
+./overdraw.x86_64 --headless --quit-after 5                                          # ...and it boots, with no display
 sha256sum -c overdraw.x86_64.sha256
+godot --headless --main-pack "$PWD/overdraw.x86_64" -s res://scripts/cli/cli.gd \
+  -- cmd "new 1 2 42" status                                                         # the agent CLI, from the pack
 ```
+
+The last line needs a Godot 4.8 *editor* binary, and that is an engine change, not
+a build mistake: `godot --help`'s own availability legend demoted `-s, --script`
+from **R** ("available in editor builds, debug export templates and release export
+templates") to **X** ("only available in editor builds, and export templates
+compiled with `disable_path_overrides=false`") in **4.6** — measured across the
+4.3/4.4.1/4.5.2/4.6.3/4.7.2/4.8 editors, the letter flips between 4.5.2 and 4.6.3 —
+and official export templates are not compiled that way. An exported binary from
+4.6 up therefore ignores `-s` silently and runs `run/main_scene` instead. Give the
+pack to an editor build with `--main-pack`, which reads the game data out of the
+exported file; that is the strongest spelling left. On 4.3–4.5 the old
+`./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd ...` did work, and
+the release workflow's smoke step used it until the 4.8 bump.
 
 That is the difference from the in-repo `./overdraw` wrapper, which is not a
 build: it execs a Godot binary (`$GODOT`, else `godot`/`godot4`) against the
