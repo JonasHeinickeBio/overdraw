@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GODOT_VERSION: "4.3"
-  GODOT_RELEASE: "4.3-stable"
+  GODOT_VERSION: "4.8"
+  GODOT_RELEASE: "4.8-stable"
   PRESET: "Linux/X11"
   OUT: "build/overdraw.x86_64"
   # The web export is a folder of static files; export_path is its index.html
@@ -36,9 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Same 4.3-stable editor binary that ci.yml tests against, so the build
-      # that ships is produced by the engine version the suite is green on.
-      - name: Install Godot 4.3-stable editor
+      # Same ${GODOT_RELEASE} editor binary that ci.yml tests against, so the
+      # build that ships is produced by the engine version the suite is green on.
+      - name: Install Godot ${{ env.GODOT_RELEASE }} editor
         run: |
           curl -sSL -o /tmp/godot.zip \
             "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
@@ -75,7 +75,7 @@ jobs:
       # how to extract it for a local build. The ';' markers are the only comment
       # style Godot's preset parser accepts, and the extract step drops them.
       # preset.1 is the browser build: the option names below are the ones Godot
-      # 4.3's web export plugin reads (platform/web/export/export_plugin.cpp),
+      # 4.8's web export plugin reads (platform/web/export/export_plugin.cpp),
       # and thread_support=false selects the web_nothreads_* template so the
       # page runs on plain static hosting without COOP/COEP headers.
       - name: Write export preset
@@ -269,9 +269,10 @@ jobs:
       # WebGL2 on a runner with no GPU, which is what this project's
       # gl_compatibility renderer needs. Markers are the engine's own boot output
       # and DOM side effects, all of them observed, none guessed (measured with
-      # Chrome for Testing 159.0.8154.112 + its chromedriver against a local 4.3
-      # export of this same project):
-      #   "Godot Engine v4.3.stable.official.<hash> - https://godotengine.org"
+      # Chrome for Testing 159.0.8154.112 + its chromedriver against a local
+      # export of this same project; the engine-banner marker below is derived
+      # from ${GODOT_VERSION}, so an engine bump follows it for free):
+      #   "Godot Engine v<GODOT_VERSION>.stable.official.<hash> - https://godotengine.org"
       #   "OpenGL API OpenGL ES 3.0 (WebGL 2.0 ...) - Compatibility - Using Device: ..."
       #   #status overlay removed (index.html only removes it in the
       #   #   startGame() resolve handler, so this is the game main loop running)

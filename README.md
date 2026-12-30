@@ -2,7 +2,7 @@
 
 ▶ Play in the browser: <https://jonasheinickebio.github.io/overdraw/>
 
-A push-your-luck card game, built in Godot 4.3 with GDScript. You collect
+A push-your-luck card game, built in Godot 4.8 with GDScript. You collect
 number cards and try to hold as many *different* values as you can before you
 draw a duplicate and lose the round — bank early and you're safe, bank late and
 you're rich, and the first player to 200 points across rounds wins. The project
@@ -92,7 +92,7 @@ display, so it runs under Xvfb rather than in CI).
 
 ## How to run
 
-You need [Godot 4.3+](https://godotengine.org/download) (standard build, GDScript
+You need [Godot 4.8](https://godotengine.org/download) (standard build, GDScript
 is enough). Nothing else to install — the test framework is vendored.
 
 ### GUI
@@ -294,9 +294,10 @@ exit-time `N RID allocations of type … were leaked at exit` reports, which a
 clean headless boot prints too and which no project code can prevent (the filter
 is that one line shape, nothing else, and the count is echoed on the PASS line).
 
-Tests run under [GUT](https://github.com/bitwes/Gut) 9.4.0, vendored in
-`addons/gut/` (no submodule — 9.4.0 is the release that still loads on Godot
-4.3). GUT only picks up files named `test_*.gd` under `res://tests`. To run it
+Tests run under [GUT](https://github.com/bitwes/Gut) 9.7.1, vendored in
+`addons/gut/` (no submodule — the vendored GUT tracks the engine, and 9.7.1 is
+the release that loads on Godot 4.8). GUT only picks up files named `test_*.gd`
+under `res://tests`. To run it
 directly:
 
 ```bash
@@ -312,9 +313,9 @@ godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
 ```
 overdraw/
 ├── overdraw                # bash wrapper: launches the headless CLI
-├── project.godot           # Godot 4.3 project (main scene: scenes/main.tscn)
+├── project.godot           # Godot 4.8 project (main scene: scenes/main.tscn)
 ├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke
-├── addons/gut/             # GUT 9.4.0, vendored
+├── addons/gut/             # GUT 9.7.1, vendored
 ├── scenes/main.tscn        # one Control node; the UI is built in code
 ├── docs/RULES.md           # full rulebook, cited to the engine
 ├── docs/images/            # README screenshots (`.gdignore`: not game assets)

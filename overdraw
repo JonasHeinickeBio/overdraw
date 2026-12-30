@@ -5,7 +5,7 @@
 #   ./overdraw cmd "new 1 2 42" status  # one-shot: run these commands, then exit
 #   ./overdraw cmd new 1 2 42 status    # same commands unquoted: words are
 #                                       # re-grouped by each command's arity
-#   GODOT=/path/to/godot ./overdraw     # use a specific Godot 4.3+ binary
+#   GODOT=/path/to/godot ./overdraw     # use a specific Godot 4.8 binary
 #
 # Everything after "--" goes to OS.get_cmdline_user_args(), which is what the
 # CLI script reads. Dropping the "--" makes Godot try to parse our commands as
@@ -34,9 +34,9 @@ fi
 if [ -z "$BIN" ]; then
 	cat >&2 <<-EOF
 		overdraw: no Godot binary found.
-		  Install Godot 4.3+ and either put it on your PATH as 'godot' (or 'godot4'),
+		  Install Godot 4.8 and either put it on your PATH as 'godot' (or 'godot4'),
 		  or point at it explicitly:
-		      GODOT=/path/to/Godot_v4.3-stable_linux.x86_64 ./overdraw
+		      GODOT=/path/to/Godot_v4.8-stable_linux.x86_64 ./overdraw
 	EOF
 	exit 1
 fi

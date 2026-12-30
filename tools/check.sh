@@ -51,8 +51,8 @@ if [ -z "$BIN" ]; then
 fi
 
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-	echo "FAIL: no usable Godot 4.3+ binary (found: '${BIN:-none}')." >&2
-	echo "      Set GODOT=/path/to/Godot_v4.3-stable_linux.x86_64 and re-run." >&2
+	echo "FAIL: no usable Godot 4.8 binary (found: '${BIN:-none}')." >&2
+	echo "      Set GODOT=/path/to/Godot_v4.8-stable_linux.x86_64 and re-run." >&2
 	exit 1
 fi
 

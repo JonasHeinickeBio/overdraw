@@ -2,9 +2,9 @@
 
 `.github/workflows/release.yml` exports **two** builds on every `v*` tag (and on a
 manual run, which produces only the artifacts): a Linux x86_64 binary and a
-browser (HTML5/WASM) build. It installs the same Godot **4.3-stable** editor
-`ci.yml` tests against plus the matching 1.07 GB `export_templates.tpz`, keeps the
-Linux **and Web** templates in `~/.local/share/godot/export_templates/4.3.stable/`,
+browser (HTML5/WASM) build. It installs the same Godot **4.8-stable** editor
+`ci.yml` tests against plus the matching `export_templates.tpz`, keeps the
+Linux **and Web** templates in `~/.local/share/godot/export_templates/4.8.stable/`,
 and runs `godot --headless --export-release` once per preset.
 
 `export_presets.cfg` stays gitignored (the editor rewrites it with machine-local
@@ -47,9 +47,9 @@ mkdir -p export/web && godot --headless --path . --export-release "Web" export/w
 
 The output is a **folder of static files**, all named after `export_path`, so it
 is `index.html` + `index.js` (the engine loader) + `index.wasm` (~34 MB, the
-engine) + `index.pck` (~70 KB, our game data) + the icon/splash PNGs. Godot 4.3
-has no `embed_pck` for web — the `.pck` stays a separate file. `export/` is
-gitignored like `build/`.
+engine) + `index.pck` (~70 KB, our game data) + the icon/splash PNGs. Godot has no
+`embed_pck` for web (still true on 4.8) — the `.pck` stays a separate file.
+`export/` is gitignored like `build/`.
 
 CI zips that folder flat into `overdraw-web-<tag>.zip` (~8 MB — the wasm compresses
 well, and it is the whole download) plus a side-by-side `.sha256`, and attaches it
@@ -88,11 +88,13 @@ stdlib, software WebGL2 via swiftshader) and greps the engine's own console
 output for
 
 ```
-Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
 OpenGL API OpenGL ES 3.0 (WebGL 2.0 (OpenGL ES 3.0 Chromium)) - Compatibility - Using Device: WebKit - WebKit WebGL
 ```
 
-plus the canvas carrying engine-assigned size attributes and the status overlay
+The engine-version part of the first line is not a literal in the workflow: the
+step greps `Godot Engine v${GODOT_VERSION}.`, so bumping the pin follows it for
+free. plus the canvas carrying engine-assigned size attributes and the status overlay
 being gone — i.e. the wasm instantiated, the `.pck` loaded and the main loop
 ran. The same session then moves and clicks a real synthesized pointer and
 diffs the frames: clicking START must swap the menu for the table, and clicking
@@ -144,50 +146,64 @@ fresh `git archive` copy of the project driven by that engine's official linux
 x86_64 editor build: `tools/check.sh` (import → parse-check → GUT → headless boot
 → headless UI drive) plus the one-shot CLI (`cmd new 0 3 7`, `cmd sim 10 3 7`,
 `json` / `jsonl` spot-checks). Every row below is a **full `tools/check.sh` exit
-0** — the whole gate, not a hand-picked step. Nothing here changes the project:
-`project.godot`, `ci.yml` and `release.yml` still pin 4.3.
+0** — the whole gate, not a hand-picked step. The spike ran every row on the then
+vendored GUT 9.4.0 and changed no project files. It has since been acted on: as of
+**v0.2.0 (2026-12-30)** the project pins **Godot 4.8-stable + GUT 9.7.1**
+(`project.godot`, `ci.yml` and `release.yml` all moved together).
 
 | Godot | Import | GUT | Tests | CLI | `check.sh` | Notes |
 |-------|--------|-----|-------|-----|------------|-------|
-| 4.3-stable (CI baseline) | clean, no stderr | 9.4.0 (vendored) | 135/135, 4751 asserts | all modes exit 0 | 5/5 pass | control row; import writes no sidecars |
+| 4.3-stable | clean, no stderr | 9.4.0 | 135/135, 4751 asserts | all modes exit 0 | 5/5 pass | spike control row; import writes no sidecars |
 | 4.4.1-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | first `.uid` sidecars: 88 new files, 12 tracked `.import` files rewritten |
 | 4.5.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | 21 tracked `.import` files rewritten, now including `icon.svg.import` |
 | 4.6.3-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | GUT 9.4.0 logs one `SCRIPT ERROR` at load (see below); GUT 9.6.1 here is 5/5 with a clean log |
 | 4.7.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; same sidecar churn as 4.6.3; GUT 9.7.1 here is 5/5 with a clean log |
-| 4.8-stable (latest as of 2026-12) | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; GUT 9.7.1 here is 5/5 with a clean log |
+| **4.8-stable** (project on this version) | clean, no stderr | spike: 9.4.0 · **now: 9.7.1** | spike: 135/135, 4751 · **now: 147/147, 4813** | all modes exit 0 | 5/5 pass | spike row used 9.4.0 and logged one `SCRIPT ERROR`; the project now ships 4.8 + 9.7.1, re-measured 2026-12-30 (v0.2.0) with a clean log — 0 stderr gate lines |
 
 No game-code change was needed for any version, and no engine printed a
 deprecation warning for anything in `scripts/`, `scenes/` or `tests/` — up to and
 including 4.8. Game output is engine-independent too: `cmd sim 10 3 7`, its `jsonl`
-export and the `json` snapshots came out byte-identical on all six builds.
+export and the `json` snapshots came out byte-identical on all six builds, and the
+4.8 bump did not change CLI output either (verified against the documented README
+session for v0.2.0).
 
-Two things to settle when the engine moves, neither of them in the game code.
+Two things the engine move had to settle, neither of them in the game code — both
+now resolved in v0.2.0.
 
-**GUT moves with the engine, not ahead of it.** Vendored 9.4.0 still passes the
-suite everywhere, but from 4.6 up it logs `SCRIPT ERROR: Trying to assign value of
-type 'Nil' to a variable of type 'bool'` once per run at
+**GUT moves with the engine, not ahead of it.** Vendored 9.4.0 passed the suite on
+every engine up to 4.8, but from 4.6 up it logged `SCRIPT ERROR: Trying to assign
+value of type 'Nil' to a variable of type 'bool'` once per run at
 `addons/gut/gut_loader.gd:35`: Godot 4.6 removed the
 `debug/gdscript/warnings/exclude_addons` setting, so `ProjectSettings.get()`
-returns `null` and GUT assigns it to a typed `bool`. The suite survives it, and
-`check.sh` cannot see it because step 3 gates on the exit code and not on stderr —
-worth tightening while this is being sorted out. Pairings verified with the full
-gate on this same tree: 4.5.2 + GUT 9.5.0, 4.6.3 + GUT 9.6.1 and 4.8 + GUT 9.7.1,
-each 5/5 with a clean log. Bumping the addon alone is not an option — a newer GUT
-does not load on an older engine (9.5.0 fails to parse against 4.3 and 4.4.1,
-9.7.1 against 4.3), which is the failure mode `AGENTS.md` already flags.
+returned `null` and GUT assigned it to a typed `bool`. The suite survived it, and
+until PR #34 `check.sh` could not see it because stage 3 gated only on the exit
+code. Pairings verified with the full gate on the spike tree: 4.5.2 + GUT 9.5.0,
+4.6.3 + GUT 9.6.1 and 4.8 + GUT 9.7.1, each 5/5 with a clean log. Bumping the addon
+alone was never an option — a newer GUT does not load on an older engine (9.5.0
+fails to parse against 4.3 and 4.4.1, 9.7.1 against 4.3), which is the failure mode
+`AGENTS.md` flags. v0.2.0 therefore moved the engine and the vendored addon in one
+PR: **Godot 4.8 + GUT 9.7.1**, and the new loader (which uses 4.6+'s
+per-directory include/exclude API) reads `exclude_addons` no longer, so the log is
+clean — stage 3 on the shipped pairing filters **zero** lines. `tools/check.sh`
+keeps its engine-conditional `gut_loader.gd:35` allowlist as a guard for a future
+mismatched pairing (old GUT on a new engine); it only fires ≥ 4.6 and no longer on
+this project's pinned pair.
 
 **`*.uid` sidecars dirty the tree from 4.4 on.** The first import writes one
-`<script>.gd.uid` per `.gd` file (88 of them: scripts, tests and the vendored
-addon) and rewrites tracked `.import` sidecars to add the keys that engine's
-importers gained — 4.4 adds `keep_rounding_remainders` to the 12 GUT font files;
-4.5 and later also add `compress/uastc_level`, `compress/rdo_quality_loss` and
-`process/channel_remap/*` to 21 files, `icon.svg.import` among them. A second
-import changes nothing, so it is a one-time diff per version — but `.gitignore`
-covers only `.godot/`, so on a 4.4+ runner every `tools/check.sh` leaves
-`git status` dirty. Decide in the upgrade PR: commit the sidecars (what Godot
-intends, and it keeps script UIDs stable across machines) or ignore `*.uid` and
-accept that script references stay path-based.
+`<script>.gd.uid` per `.gd` file and rewrites tracked `.import` sidecars to add the
+keys that engine's importers gained — 4.4 adds `keep_rounding_remainders` to the 12
+GUT font files; 4.5 and later also add `compress/uastc_level`,
+`compress/rdo_quality_loss` and `process/channel_remap/*` (plus, on 4.8,
+`compress/high_quality_mode` and two `mipmaps/*` keys), to `icon.svg.import` and
+the addon's own image/font sidecars. A second import changes nothing, so it is a
+one-time diff per version. The v0.2.0 decision (board task `uid-sidecars-policy`)
+is to **commit them**: the import side-effects and the vendored addon's own sidecars
+are now in the tree, so a 4.8 `tools/check.sh` leaves `git status` clean and script
+references keep stable UIDs across machines. `.gitignore` still covers only
+`.godot/`; there is no `*.uid` ignore rule.
 
-Not covered by this spike: export templates and the release pipeline on 4.4+
-(`release.yml` pins both the editor and the `export_templates.tpz` to 4.3, and the
-web smoke asserts the 4.3 engine banner), and the Windows/macOS editors.
+Now covered by v0.2.0 (was out of scope for the spike): the 4.8 export templates and
+the whole release pipeline — the Linux binary and the Web/WASM build export on 4.8,
+the headless-Chrome boot plus the synthesized-click gate pass (the engine-banner grep
+derives from `GODOT_VERSION`, so it needed no code change), and Pages redeploys to
+the new build. Still not covered: the Windows/macOS editors.

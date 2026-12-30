@@ -12,18 +12,18 @@ permissions:
 
 jobs:
   test:
-    name: Quality gate (Godot 4.3)
+    name: Quality gate (Godot 4.8)
     runs-on: ubuntu-latest
     steps:
-      # GUT 9.4.0 is vendored in addons/gut, so no submodule checkout.
+      # GUT 9.7.1 is vendored in addons/gut, so no submodule checkout.
       - uses: actions/checkout@v4
 
-      - name: Install Godot 4.3
+      - name: Install Godot 4.8
         run: |
           curl -sSL -o /tmp/godot.zip \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+            https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip
           unzip -q /tmp/godot.zip -d /tmp/godot
-          sudo install -m755 /tmp/godot/Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
+          sudo install -m755 /tmp/godot/Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
           godot --version
 
       # Single gate for the repo: imports the project (builds the .godot/

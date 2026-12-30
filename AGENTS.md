@@ -1,7 +1,7 @@
 # AGENTS.md — Overdraw
 
 Canonical guide for agents working in this repo. `CLAUDE.md` is only an import of
-this file; README.md is the human-facing doc. **This is a Godot 4.3 / GDScript
+this file; README.md is the human-facing doc. **This is a Godot 4.8 / GDScript
 project — there is no Python here**, so the usual ruff/mypy/pytest gates do not
 apply. The equivalent gates are in `tools/check.sh`.
 
@@ -10,7 +10,7 @@ apply. The equivalent gates are in `tools/check.sh`.
 The Godot binary location is machine-specific. Point at it once:
 
 ```bash
-export GODOT=/path/to/Godot_v4.3-stable_linux.x86_64   # 4.3+ standard build
+export GODOT=/path/to/Godot_v4.8-stable_linux.x86_64   # 4.8 standard build
 # or put it on PATH as `godot` (the wrapper also accepts `godot4`)
 ```
 
@@ -42,13 +42,15 @@ own location, so `--path .` is only needed when you call `godot` yourself.
 
 ## Key Facts
 
-- **Engine:** Godot **4.3** (`config/features=PackedStringArray("4.3")`), renderer
+- **Engine:** Godot **4.8** (`config/features=PackedStringArray("4.8")`), renderer
   `gl_compatibility`, main scene `res://scenes/main.tscn`, window 1280×720 with
   `canvas_items` stretch.
 - **Language:** GDScript only. No C#, no shaders, no addons of our own.
-- **Tests:** [GUT](https://github.com/bitwes/Gut) **9.4.0**, vendored in
-  `addons/gut/` — **not** a submodule. 9.4.0 is the last release that loads on
-  Godot 4.3; the 9.7.x line requires Godot 4.7.
+- **Tests:** [GUT](https://github.com/bitwes/Gut) **9.7.1**, vendored in
+  `addons/gut/` — **not** a submodule. The vendored GUT major tracks the engine
+  major: 9.7.1 is the release for Godot 4.8, and it does not parse on older
+  engines, so engine and GUT move together (see the pairing table under Common
+  Pitfalls).
 - **Determinism:** `GameState.start_game(names, seed)` seeds a
   `RandomNumberGenerator`; the same seed plus the same command sequence always
   produces the same game. Seed `0` means "take the clock" and is *not*
@@ -131,18 +133,25 @@ main scene as the engine's own `main_scene`, and drive the whole handler
 sequence in one process, which no GUT script does.
 
 No stage can trust the exit code alone: Godot exits **0** even when a script threw
-at runtime (measured on 4.3.stable). So stage 3 tees the GUT run to a log and fails
-on any `SCRIPT ERROR`, `USER ERROR` or `Parse Error` line, with no allowlist — the
-pinned 4.3 + vendored GUT 9.4.0 baseline logs zero of them, while GUT 9.4.0 on
-Godot 4.6+ logs one from `addons/gut/gut_loader.gd:35` and still exits 0 (see
-`docs/BUILD.md`). The tee is only for that grep: the run still streams, so stage 3
-prints GUT's own summary. The last two stages grep their output for `ERROR:`,
-`SCRIPT ERROR` and `Parse Error` as well, and both run under `timeout` because a
-script error that skips a SceneTree script's `quit()` leaves the engine running
-forever.
+at runtime (measured on 4.3.stable and 4.8.stable). So stages 3, 4 and 5 all gate
+on the run's output and all run under `timeout` (a script error that skips a
+SceneTree script's `quit()` leaves the engine running forever; a newer GUT on an
+older engine does not even fail fast — it hangs). Stage 3 tees the GUT run to a log
+and fails on any `SCRIPT ERROR`, `USER ERROR` or `Parse Error` line except two
+allowlisted shapes: the engine's exit-time RID-leak report (shared with stages 4
+and 5, see below), and `addons/gut/gut_loader.gd:35`'s `Nil`-to-`bool` `SCRIPT
+ERROR` — but only on engines ≥ 4.6 (the gate asks `godot --version`; an unparsable
+version means strict). That second entry is a guard for a *mismatched* pairing: GUT
+9.4.0 read the `debug/gdscript/warnings/exclude_addons` setting that Godot 4.6
+removed, so old GUT on a new engine logs it once per run and still exits 0 (see
+`docs/BUILD.md`). It does **not** fire on this project's pinned pair: vendored GUT
+9.7.1 on Godot 4.8 reads the newer per-directory include/exclude API instead, so
+stage 3 filters **zero** lines — that pairing rule (the vendored GUT major tracks
+the engine major) is why the bump moved both at once. The tee is only for that
+grep: the run still streams, so stage 3 prints GUT's own summary.
 
-The one accepted exception, in those two GUI stages, is the engine's own exit-time
-resource-leak report,
+The one accepted exception for the RID-leak report, in all three output-gated
+stages, is the engine's own exit-time resource-leak line,
 `ERROR: N RID allocations of type … were leaked at exit.` — a clean boot of this
 project prints exactly three such lines (dummy renderer textures, shaped text
 data, fonts). They come from the headless teardown, not from Overdraw, so the
@@ -151,10 +160,11 @@ filtered. `WARNING: … leaked` lines are not gated at all. To see what a run
 really printed, run the stage by hand (see Quick Start).
 
 `scripts/tools/ui_smoke.gd` presses the buttons for you: START (and the seat
-names it produces), "How to play", HIT, STAY, NEXT ROUND, an Anchor target, a
-Squall drop, and the bot timer's callback, on a fixed seed and with the deck
-stacked where a specific card is needed. It prints `UI_SMOKE_OK` plus a check
-count (34 checks at this revision), or `UI_SMOKE_FAIL: <what>` and exit 1. Keep
+names it produces), the menu's "How to play" rules card, HIT, STAY, NEXT ROUND, an
+Anchor target, a Squall drop, and the bot timer's callback, on a fixed seed and
+with the deck stacked where a specific card is needed. It prints `UI_SMOKE_OK`
+plus a check count (65 checks at this revision), or `UI_SMOKE_FAIL: <what>` and
+exit 1. Keep
 it in sync when you rename a UI handler — it calls those handlers by name on
 purpose, because that is what lets one headless run cover the whole table. What
 it does *not* do is deliver a click: driving handlers directly never asks
@@ -162,7 +172,12 @@ whether the on-screen control would have received the event, which is exactly
 how #20 shipped. So it also asserts the layer toggles at their own roots
 (`menu.visible`, `table_root.visible`, the inner `table` visible in the tree),
 and reads the live opponents row (`_opponents_listed()`) in both TURN and
-ACTION_PENDING — the gate for the acting seat being drawn twice. Real mouse
+ACTION_PENDING — the gate for the acting seat being drawn twice. Since #36 the
+rules step proves the same way: after `_show_rules()` it asserts the rules card is
+`is_visible_in_tree()` with no hidden ancestor (not merely that some label holds a
+string — the pre-#36 version wrote into `message_label`, which lives in the hidden
+table layer and painted zero pixels), that showing it does not uncover the table,
+and that Close returns to the menu. Real mouse
 picking lives in `tests/test_ui_picking.gd`: five tests that resize the headless
 Window to 1280x720, instantiate the main scene, and push `InputEventMouseButton`
 press+release through `get_tree().root.push_input`, so the engine's own hit-test
@@ -294,15 +309,23 @@ Rules of thumb:
   meta commands (`help`, `json`, `sim`, quit) never emit. Keep `snapshot` side-
   effect free and add any new field as JSON-safe data only.
 - **GUT is vendored.** Update it by replacing the contents of `addons/gut/`, not
-  by adding a submodule. Version must match the engine, or the addon fails to
-  load and every test run dies before your tests:
+  by adding a submodule. The vendored GUT major tracks the engine major; if they
+  drift the addon fails to load (a newer GUT does not even parse on an older
+  engine) and every test run dies before your tests:
 
   | Godot | GUT |
   |-------|-----|
-  | 4.3 – 4.4 | **9.4.0** (this project) |
+  | 4.3 – 4.4 | 9.4.0 |
   | 4.5 | 9.5.0 |
   | 4.6 | 9.6.1 |
   | 4.7 | 9.7.1 |
+  | 4.8 | **9.7.1** (this project) |
+
+  Measured on the 2026-12-29 compat spike (full `tools/check.sh`, see
+  `docs/BUILD.md`): 9.4.0 also *ran* this suite on 4.5–4.8 because it contains no
+  `double()`/`stub()`/`spy()` calls (the 4.5 vararg change never fires), but it is
+  unsupported past 4.4 and, from 4.6 up, logs the `exclude_addons` `SCRIPT ERROR`
+  that the 9.7.1 loader no longer produces. Do not generalise that to future tests.
 
 - **A file that is not named `test_*.gd` is never collected** (e.g.
   `card_test.gd`) — GUT then reports `Tests: 0` and logs "Nothing was run.",
@@ -388,15 +411,16 @@ Rules of thumb:
 MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
 headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
-READY gate), a GUT suite (135 tests / 4751 asserts across 10 scripts at this
+READY gate), a GUT suite (147 tests / 4813 asserts across 11 scripts at this
 revision — `tools/check.sh` stage 3 prints the live count, and it grows with
 every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
 `scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
 runnable by hand via `workflow_dispatch`), a tagged release workflow exporting both
 a Linux x86_64 binary and a WebAssembly build (`.github/workflows/release.yml`):
-`v0.1.0` shipped the Linux binary, `v0.1.1` added the Web build, and **`v0.1.2`**
-(current, both assets with sha256 sidecars) fixed the swallowed menu clicks of
-issue #20; the full rulebook (`docs/RULES.md`) and real
+`v0.1.0` shipped the Linux binary, `v0.1.1` added the Web build, `v0.1.2` fixed
+the swallowed menu clicks of issue #20, and **`v0.2.0`** (current) moved the
+project to Godot 4.8 + vendored GUT 9.7.1 (both assets with sha256 sidecars); the
+full rulebook (`docs/RULES.md`) and real
 gameplay screenshots in the README.
 Known gaps: single-device local play only (no networking), placeholder art, and no
 pixel check in CI — the GUI smoke presses handlers without looking at the screen,
@@ -421,5 +445,5 @@ and the capture tool that would catch a visual regression is not a gate.
 - Nothing here is a network service: the game runs offline, the CLI runs only
   local code. Do not add telemetry, remote asset downloads or third-party
   addons without a review — addons are vendored source that ships with the game.
-- CI runs on `ubuntu-latest` with a pinned Godot 4.3 download URL, and runs only
+- CI runs on `ubuntu-latest` with a pinned Godot 4.8 download URL, and runs only
   `tools/check.sh`. Do not add secrets or push-triggered deployments to it.
