@@ -15,6 +15,20 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
 
+### Added
+
+- The headless CLI reaches the bot profiles. `profile <seat> <profile>` plays one
+  seat of the game in hand with the chosen profile instead of the one `new` rotates
+  onto it — addressed by index or by quoted name, effective from that seat's next
+  decision, and cleared by the next `new` — and
+  `matchup <profileA> <profileB> <games> [seed]` plays 1–200 two-player bot-only
+  games and reports the head-to-head per side (wins, unfinished games, average
+  rounds, average points per player, the seed used), alternating the dealer seat
+  every game so the first-to-act edge cancels instead of following whichever
+  profile was typed first. Both ride one seat-override seam in `_bot_for`, so `sim`
+  and every existing transcript are byte-for-byte unchanged; `docs/RULES.md` §11
+  documents the grammar, the five refusals and the parity rule. (#70)
+
 ### Fixed
 
 - During a hotseat pass-and-play hand-off, the event-log panel and the one-line
