@@ -1123,11 +1123,13 @@ func _load_menu_settings() -> void:
 	# A SpinBox clamps its own value, so a hand-edited `players=99` comes back as
 	# the 8 the seat limit allows. The humans count has no such range: it is turned
 	# into an option index and clamped by hand, because `OptionButton.select()` out
-	# of range is an engine error rather than a no-op.
+	# of range is an engine error rather than a no-op. Clamped *before* the index is
+	# computed: `humans - 1` on a hand-edited INT64_MIN wraps to the maximum, which
+	# would then clamp to the far end of the list and open on four humans.
 	players_spin.value = _remembered_int(cfg, "players", int(players_spin.value))
 	seed_spin.value = _remembered_int(cfg, "seed", int(seed_spin.value))
 	var humans := _remembered_int(cfg, "humans", humans_option.selected + 1)
-	humans_option.select(clampi(humans - 1, 0, humans_option.item_count - 1))
+	humans_option.select(clampi(humans, 1, humans_option.item_count) - 1)
 	var on := _remembered_bool(cfg, "sound", sound_toggle.button_pressed)
 	if on != sound_toggle.button_pressed:
 		# Setting the switch is what calls `_on_sound_toggled`, the same route a
@@ -1158,9 +1160,9 @@ func _save_menu_settings() -> void:
 ## to the defaults. A value here is only allowed to be what `save()` of these four keys
 ## can produce, or what a hand edit of them can parse: a comment line, a blank, a
 ## `[section]` header, or `key=` followed by an int, a float, `true`/`false`, or one
-## quoted string. Anything else is read as no file at all. A quoted value passes: it
-## parses cleanly, and `_remembered_int` and `_remembered_bool` are what turn it back
-## into "no value".
+## quoted string that actually ends. Anything else is read as no file at all. A quoted
+## value passes: it parses cleanly, and `_remembered_int` and `_remembered_bool` are what
+## turn it back into "no value".
 func _settings_text() -> String:
 	if not FileAccess.file_exists(settings_path):
 		return ""
@@ -1185,18 +1187,45 @@ func _settings_text() -> String:
 		if v.is_valid_int() or v.is_valid_float() or v == "true" or v == "false":
 			continue
 		if v.length() > 1 and v.begins_with("\"") and v.ends_with("\"") \
-				and not v.substr(1, v.length() - 2).contains("\""):
+				and not v.substr(1, v.length() - 2).contains("\"") \
+				and not _quote_is_escaped(v):
 			continue  # one quoted string, quotes and all
 		return ""
 	return text
 
 
+## Whether the closing quote of a quoted value is really an escaped one: `seed="abc\"`.
+## Such a line is a string that never ends, and the engine's parser says so out loud
+## (`ERROR: ConfigFile parse error ...: Expected value, got 'ERROR'`, measured on 4.8)
+## before returning, so the guard has to refuse it rather than hand it to `parse`.
+## Counting the backslashes in front of the quote is what makes it exact: an even run
+## means they escaped each other, so `"a\\"` is a finished string and stays readable.
+func _quote_is_escaped(value: String) -> bool:
+	var body := value.substr(0, value.length() - 1)  # drop the closing quote
+	var run := 0
+	while run < body.length() and body[body.length() - 1 - run] == "\\":
+		run += 1
+	return run % 2 == 1
+
+
 ## The remembered int for `key`, or `fallback`. The type test is not fussiness: a
 ## hand-edited `players="abc"` reads back as a String, and assigning that to a
-## SpinBox value is a runtime error.
+## SpinBox value is a runtime error. A float needs a second test: `int()` of anything
+## outside the 64-bit range wraps to INT64_MIN (measured on 4.8, so `players=1e30`
+## would reach the SpinBox as the smallest possible int and come back as its *minimum*,
+## two seats, when the file asked for the most), and `nan` and `inf` wrap the same way
+## while not being numbers at all. So a float is clamped into the int range first, and a
+## non-finite one is no value.
 func _remembered_int(cfg: ConfigFile, key: String, fallback: int) -> int:
 	var v: Variant = cfg.get_value(SETTINGS_SECTION, key, fallback)
-	return int(v) if (v is int or v is float) else fallback
+	if v is int:
+		return int(v)
+	if v is float:
+		var f := float(v)
+		if not is_finite(f):
+			return fallback
+		return int(clampf(f, -9.0e18, 9.0e18))
+	return fallback
 
 
 ## The remembered bool for `key`, or `fallback` for any other type.

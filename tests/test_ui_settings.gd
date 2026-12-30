@@ -213,6 +213,66 @@ func test_values_of_the_wrong_type_are_no_values() -> void:
 	assert_false(_ui.sound_toggle.button_pressed, "a word is not a switch")
 
 
+func test_the_smallest_int_is_not_the_largest_option() -> void:
+	## The off-by-one that only a signed 64-bit int can do. `humans` is stored as a count
+	## and turned into an option index by subtracting one, so a hand-edited INT64_MIN
+	## wraps to INT64_MAX on the way and, clamped after the subtraction, lands on the
+	## *last* option: a file asking for the fewest humans opens four. The clamp has to
+	## happen while the value is still a count.
+	_write_scratch("[menu]\n\nhumans=-9223372036854775808\n")
+	_ui.humans_option.select(2)
+	_ui._load_menu_settings()
+	assert_eq(_ui.humans_option.selected, 0,
+		"a count below one is one human, the first option")
+
+
+func test_a_huge_float_clamps_up_instead_of_wrapping_down() -> void:
+	## `int()` of a float outside the 64-bit range is INT64_MIN, which the SpinBox then
+	## clamps to its *minimum*: `players=1e30`, a file asking for more seats than exist,
+	## would open the game at two. Not a crash, so nothing else notices — which is why
+	## the conversion is clamped before the control sees it.
+	_write_scratch("[menu]\n\nplayers=1e30\nseed=1e30\n")
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.players_spin.value), 8, "a huge seat count clamps to the limit")
+	assert_eq(int(_ui.seed_spin.value), 999999, "and a huge seed to its own")
+
+
+func test_a_number_that_is_not_a_number_is_no_value() -> void:
+	## There is no spelling of `nan` or `inf` that gets here: `is_valid_float()` is false
+	## for both words on 4.8 (measured), so the shape check refuses the file outright,
+	## exactly as it does for `seed=nine`. The way a non-number does arrive is a float
+	## whose exponent overflows the type — `1e309` parses as +inf — and `int()` of that
+	## is INT64_MIN. Without the finiteness test the seed would become the largest
+	## negative number rather than no seed at all.
+	_write_scratch("[menu]\n\nseed=1e309\n")
+	_ui.seed_spin.value = 555
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.seed_spin.value), 555,
+		"an overflowing exponent is not a seed, and leaves the field where it was")
+	_write_scratch("[menu]\n\nplayers=6\nseed=nine\n")
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.players_spin.value), SHIPPED_PLAYERS,
+		"and a word where a number belongs still refuses the whole file")
+
+
+func test_a_string_that_never_ends_is_no_file() -> void:
+	## The one quoted value the shape check must refuse rather than pass on: a closing
+	## quote escaped by the backslash in front of it makes the string run past the end of
+	## the line, and `ConfigFile.parse` prints `ERROR: ConfigFile parse error ...` for
+	## that before returning (`rc = 43`, measured). A later error check cannot unprint
+	## it, and `tools/check.sh` fails the stage on the line. A *legitimate* escaped
+	## backslash stays a readable file: it is the odd run of them directly before the
+	## quote that eats it.
+	_write_scratch("[menu]\n\nplayers=6\nseed=\"abc\\\"\n")  # seed="abc\"
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.players_spin.value), SHIPPED_PLAYERS,
+		"the unterminated string costs the whole file its authority")
+	_write_scratch("[menu]\n\nplayers=6\nseed=\"ab\\\\c\"\n")  # seed="ab\\c"
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.players_spin.value), 6,
+		"but a quoted value ending in an even run of backslashes is still a file")
+
+
 func test_a_remembered_sound_on_reaches_the_helper() -> void:
 	## The switch and the helper it configures must not be able to disagree: loading
 	## routes through `_on_sound_toggled`, the same handler a press goes to.

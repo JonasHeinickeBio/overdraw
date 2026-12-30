@@ -602,7 +602,7 @@ and `refresh()` additionally disables the only two controls wired to them
 (`main.gd:596-601`, wiring at `main.gd:492-494`). The keyboard added by `§12.2` is a
 third route to those same handlers rather than a way around them: Space calls
 `_on_hit()` and Enter reaches `_on_stay()` only once the gate is down
-(`_accept_key()`, `main.gd:1259-1271`), so the tests above answer a key press exactly
+(`_accept_key()`, `main.gd:1288-1300`), so the tests above answer a key press exactly
 as they answer a click. A scripted press of a handler is also inert while the gate is
 up — which the UI smoke asserts directly, calling `_on_hit()` on a gated frame and
 checking the deck does not move, and pressing Space with the button's disabled flag
@@ -792,14 +792,14 @@ argument it takes comes off the command line, so typing it before `new` works to
 The four controls the menu offers — Players, Humans, Seed and Sound — carry over from
 one run to the next, in one `ConfigFile` at `user://overdraw.cfg` (`SETTINGS_PATH`,
 `main.gd:1101-1102`) whose single `[menu]` section holds exactly those four keys
-(`_save_menu_settings()`, `main.gd:1141-1147`). **START is what writes them**
+(`_save_menu_settings()`, `main.gd:1143-1149`). **START is what writes them**
 (`main.gd:322`): the values are read into the new game and stored in the same breath,
 so the file holds the settings of the last game the player chose to play.
 
 **No game state lives here.** Not the deck, not a score, not a phase — the engine keeps
 its one home in `GameState` (`§1`), and the file is written only by the frontend that
 built the menu. Reading it is the mirror of writing it: four controls and nothing else
-(`main.gd:1127-1135`), applied at `_ready()` (`main.gd:117-119`, last so a remembered
+(`main.gd:1129-1137`), applied at `_ready()` (`main.gd:117-119`, last so a remembered
 "sound on" can reach the sound helper built just above it). A run that never reaches
 START writes nothing.
 
@@ -814,27 +814,34 @@ editor or a half-finished write can reach it:
 * **An unusable value is no value.** Out of range clamps to what the control allows: a
   hand-edited `players=99` comes back as the 8 the seat spinner's own limit allows, and
   the human count becomes an option index and is clamped by hand
-  (`main.gd:1129-1130`), because `OptionButton.select()` out of range is an engine
-  error rather than a no-op. A value of the wrong type — `seed="abc"` — is dropped in
-  favour of whatever the control already shows (`_remembered_int()`,
-  `main.gd:1197-1199`; `_remembered_bool()`, `main.gd:1203-1205`).
-* **A file not shaped like one is not read.** `_settings_text()` (`main.gd:1164-1191`)
+  (`main.gd:1131-1132`), because `OptionButton.select()` out of range is an engine
+  error rather than a no-op — and clamped *before* the index is computed, since
+  subtracting one from `INT64_MIN` wraps to the maximum and would land on the far end of
+  the list. A value of the wrong type — `seed="abc"` — is dropped in favour of whatever
+  the control already shows (`_remembered_int()`, `main.gd:1219-1228`;
+  `_remembered_bool()`, `main.gd:1232-1234`), and so is a float too large for an integer
+  to hold: `int()` of one wraps to `INT64_MIN` rather than saturating, which a `SpinBox`
+  would read as its own minimum.
+* **A file not shaped like one is not read.** `_settings_text()` (`main.gd:1166-1194`)
   inspects the text line by line before `ConfigFile` sees it, and answers "no file" for
   anything a `save()` of these four keys could not have produced. That is not caution
   about the data but about the *output*: `ConfigFile.load` prints its own
   `ERROR: ConfigFile parse error …` for a value it cannot lex (a typed-in `seed=nine`),
   and `tools/check.sh` fails a GUI stage on any ERROR line in stderr — so an unreadable
   settings file would otherwise fail a build, or the player's window, instead of
-  falling back.
+  falling back. One line shape needs the guard rather than the return code, because the
+  engine prints before it returns on that too: a quoted value whose closing quote is
+  escaped (`seed="abc\"`), a string that never ends (`_quote_is_escaped()`,
+  `main.gd:1203-1208`).
 
 **Sound is the one setting with two places it has to agree.** The remembered switch is
 applied by assigning the control, not by muting the helper directly, so the press
-handler runs and the two cannot disagree (`main.gd:1131-1135`).
+handler runs and the two cannot disagree (`main.gd:1133-1137`).
 
 ### 12.2 The keyboard
 
 Two keys act on the table and one on the menu (`_unhandled_input()`,
-`main.gd:1234-1253`):
+`main.gd:1263-1282`):
 
 | Key | Table | Menu |
 |---|---|---|
@@ -843,7 +850,7 @@ Two keys act on the table and one on the menu (`_unhandled_input()`,
 
 **Space is never Enter's synonym.** Enter means *continue with what the screen is
 already offering*, and in that order: the READY gate, then NEXT ROUND at `ROUND_END`,
-then STAY (`_accept_key()`, `main.gd:1259-1271`) — the same three offers `refresh()`
+then STAY (`_accept_key()`, `main.gd:1288-1300`) — the same three offers `refresh()`
 puts on screen, tested against the same controls the mouse uses. Drawing a card is the
 one action on the table that cannot be taken back, so it keeps a key of its own.
 
@@ -858,7 +865,7 @@ been asked for the focus, and behind the gate — and checks the menu's Enter ca
 start a game while the rules card is open.
 
 **A key belongs to whatever has focus — except on the table.** `_key_is_taken()`
-(`main.gd:1275-1290`) stands the layer down when the focused control has to answer the
+(`main.gd:1304-1319`) stands the layer down when the focused control has to answer the
 press itself: a visible and enabled `BaseButton`, which fires `pressed` on Space/Enter
 and — measured on Godot 4.8 — leaves the key unhandled, so answering it as well would
 act twice on one press; or a text field (`LineEdit`, `TextEdit`) that a player may be
