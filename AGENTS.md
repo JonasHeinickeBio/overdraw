@@ -252,10 +252,31 @@ Rules of thumb:
   "GameState" not declared in the current scope`, and GUT says it outright:
   "Some GUT class_names have not been imported. Please restart the Editor or run
   godot --headless --import". `godot --headless --import --path .` is the
-  dedicated spelling of the same thing. Run the import, then retry.
+  dedicated spelling of the same thing. Run the import, then retry. The same
+  import is what creates each `*.gd`'s `*.uid` sidecar (see the next bullet).
+- **A PR that adds a `.gd` file must run the 4.8 import and commit the generated
+  `*.gd.uid` sidecar.** Godot 4.4+ writes one `*.uid` next to every script on the
+  first import and this project commits them — `.gitignore` covers only `.godot/`,
+  never `*.uid`. A script authored on a pre-4.4 base has no sidecar, so the next
+  4.8 import (local or CI) leaves it untracked, `git status` goes dirty, and the
+  `docs/BUILD.md` "check.sh leaves `git status` clean" claim rots; that is how
+  `tests/test_cli_discard_marker.gd` arrived in #37. So:
+  `godot --headless --editor --quit --path .`, then `git add` the new `*.uid`
+  (plus any rewritten `*.import`) before opening the PR.
 - **Do not add node dependencies to `scripts/core`.** No `Node`, no `preload` of
   scenes, no `Engine.get_main_loop()`. The moment the engine needs a scene tree,
   the CLI and the tests stop being trustworthy.
+- **An exported binary ignores `-s, --script` from Godot 4.6 up.** The engine's own
+  availability legend demotes the flag to editor-only in 4.6 (official export
+  templates are not built with `disable_path_overrides=false`), so
+  `./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd …` does not
+  error — it runs `run/main_scene` instead and never exits. Measured on
+  byte-identical `cli.gd`: 4.3 export templates run it (exit 0, prints the round),
+  4.8 templates hang 25/25 runs; it burned 1h11m of CI before it was pinned down.
+  So never put `-s` behind an exported binary — hand the pack to an editor build
+  with `--main-pack` (that is what the release `Smoke test` step does), and keep
+  `timeout` on every smoke command so a hang goes red in seconds. Full write-up:
+  "Running it" in `docs/BUILD.md`.
 - **The CLI only sees arguments after `--`.** `overdraw` passes them correctly;
   if you call `godot -s res://scripts/cli/cli.gd` by hand, put user args after
   `--` or they are parsed as engine flags. In `cmd` mode the arguments are
@@ -411,7 +432,7 @@ Rules of thumb:
 MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
 headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
-READY gate), a GUT suite (147 tests / 4813 asserts across 11 scripts at this
+READY gate), a GUT suite (150 tests / 4827 asserts across 12 scripts at this
 revision — `tools/check.sh` stage 3 prints the live count, and it grows with
 every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
 `scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
