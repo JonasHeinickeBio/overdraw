@@ -1,5 +1,5 @@
 extends GutTest
-## Tests for the one-shot `cmd` splitter in res://scripts/cli/cli.gd.
+## Tests for the one-shot `cmd` splitter in res://scripts/cli/cli_session.gd.
 ##
 ## `command_lines` is a static function on the CLI script, so these exercise the
 ## real grouping without starting a session: it takes the words the shell handed
@@ -17,7 +17,7 @@ extends GutTest
 ## dropped, which is how a seat name containing a space (`Bot 2`) gets through.
 
 
-const Cli := preload("res://scripts/cli/cli.gd")
+const Session := preload("res://scripts/cli/cli_session.gd")
 
 ## Command lines as a person or agent would type them, used below to check that
 ## the two steps of the one-shot path (flatten + group, then split again) hand
@@ -34,12 +34,12 @@ const HUMAN_LINES := [
 func _split(args: Array) -> Array[String]:
 	## command_lines() over a plain Array of argv words, so the expectations
 	## below read like the command line they stand for.
-	return Cli.command_lines(PackedStringArray(args))
+	return Session.command_lines(PackedStringArray(args))
 
 
 func _parts(line: String) -> PackedStringArray:
 	## The words `_handle` dispatches on.
-	return Cli.split_words(line)
+	return Session.split_words(line)
 
 
 func _words(args: Array) -> PackedStringArray:
@@ -48,7 +48,7 @@ func _words(args: Array) -> PackedStringArray:
 	## arguments rather than space-separated tokens.
 	var out := PackedStringArray()
 	for arg in args:
-		out.append_array(Cli.split_words(String(arg)))
+		out.append_array(Session.split_words(String(arg)))
 	return out
 
 
@@ -260,16 +260,16 @@ func test_no_word_is_lost_or_duplicated() -> void:
 func test_the_arity_table_only_lists_real_commands() -> void:
 	## A typo in ARG_MAX, NUMERIC_ARGS or ARG_WORDS would make a command eat the
 	## next one, so every table has to stay in step with COMMAND_WORDS.
-	for cmd in Cli.ARG_MAX:
-		assert_true(Cli.COMMAND_WORDS.has(cmd), "ARG_MAX lists unknown command '%s'" % cmd)
-	for cmd in Cli.NUMERIC_ARGS:
-		assert_true(Cli.COMMAND_WORDS.has(cmd), "NUMERIC_ARGS lists unknown command '%s'" % cmd)
-	for cmd in Cli.ARG_WORDS:
-		assert_true(Cli.COMMAND_WORDS.has(cmd), "ARG_WORDS lists unknown command '%s'" % cmd)
-		assert_true(Cli.ARG_MAX.has(cmd), "ARG_WORDS constrains a command with no slot")
+	for cmd in Session.ARG_MAX:
+		assert_true(Session.COMMAND_WORDS.has(cmd), "ARG_MAX lists unknown command '%s'" % cmd)
+	for cmd in Session.NUMERIC_ARGS:
+		assert_true(Session.COMMAND_WORDS.has(cmd), "NUMERIC_ARGS lists unknown command '%s'" % cmd)
+	for cmd in Session.ARG_WORDS:
+		assert_true(Session.COMMAND_WORDS.has(cmd), "ARG_WORDS lists unknown command '%s'" % cmd)
+		assert_true(Session.ARG_MAX.has(cmd), "ARG_WORDS constrains a command with no slot")
 
 
 func test_every_command_word_starts_a_line_on_its_own() -> void:
 	## A bare command word with nothing after it is always a complete command.
-	for cmd in Cli.COMMAND_WORDS:
+	for cmd in Session.COMMAND_WORDS:
 		assert_eq(_split([cmd]), [cmd])

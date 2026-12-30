@@ -2,9 +2,9 @@ extends GutTest
 ## Drift guard for the README CLI reference against what the CLI really offers.
 ##
 ## The command table in README.md, and the `json` state keys it documents, used to
-## be maintained by hand and drifted away from `cli.gd`'s HELP several times.
+## be maintained by hand and drifted away from `cli_session.gd`'s HELP several times.
 ## This suite makes that drift fail the gate: it reads both files as text
-## (`res://README.md`, `res://scripts/cli/cli.gd`) and compares what they promise.
+## (`res://README.md`, `res://scripts/cli/cli_session.gd`) and compares what they promise.
 ##
 ## Four checks:
 ##  (a) every command word HELP prints is a row (or an alias) in the README table;
@@ -21,11 +21,11 @@ extends GutTest
 ## found what it should, so a reformat fails loudly instead of passing vacuously.
 
 
-const Cli := preload("res://scripts/cli/cli.gd")
+const Session := preload("res://scripts/cli/cli_session.gd")
 const Report := preload("res://scripts/cli/report.gd")
 
 const README_PATH := "res://README.md"
-const CLI_PATH := "res://scripts/cli/cli.gd"
+const CLI_PATH := "res://scripts/cli/cli_session.gd"
 
 ## Opening of the guarded table's header row.  Exactly one may exist in the README,
 ## or "which table is the command reference" becomes a guess.
@@ -60,7 +60,7 @@ func _slurp(path: String) -> String:
 
 
 static func _help_literal(src: String) -> String:
-	## The text of cli.gd's HELP constant, character for character.
+	## The text of cli_session.gd's HELP constant, character for character.
 	var at := src.find(HELP_MARKER)
 	if at < 0:
 		return ""
@@ -242,7 +242,7 @@ func test_both_sources_were_parsed() -> void:
 	## counts — commands may be added freely, they may not vanish unnoticed.
 	assert_gt(_readme.length(), 1000, "README.md is readable at " + README_PATH)
 	assert_ne(_help_text, "", CLI_PATH + " still declares HELP as a triple-quoted literal")
-	assert_eq(_help_text, String(Cli.HELP),
+	assert_eq(_help_text, String(Session.HELP),
 			"the HELP text parsed out of " + CLI_PATH + " is not the HELP constant help prints")
 	assert_gte(_help.size(), 10, "HELP's command column parsed into entries (got %d)" % _help.size())
 	assert_gte(_table.size(), 10, "the README table parsed into rows (got %d)" % _table.size())
@@ -270,7 +270,7 @@ func test_readme_table_invents_no_command_help_lacks() -> void:
 	var ghost := _missing(_words(_table), _words(_help))
 	var where := "none" if ghost.is_empty() else _table_where(ghost)
 	assert_eq(ghost, [], ("ghost docs: README words %s are not commands in HELP (first one at %s) "
-			+ "— fix the README, or add the command to cli.gd") % [ghost, where])
+			+ "— fix the README, or add the command to cli_session.gd") % [ghost, where])
 
 
 # ---------------------------------------------------------------- (c)
@@ -300,14 +300,14 @@ func test_table_arity_matches_the_splitter_arg_max() -> void:
 	## (d1) `ARG_MAX` is what the one-shot `cmd` splitter uses to decide how many
 	## words belong to a command; the table is what a reader types from.  If they
 	## disagree, the README documents a syntax the CLI then mis-groups.
-	for cmd in Cli.ARG_MAX.keys():
+	for cmd in Session.ARG_MAX.keys():
 		var has_row := _table.has(cmd)
 		assert_true(has_row, "ARG_MAX lists '%s' but the README table has no row for it" % cmd)
 		if not has_row:
 			continue
 		var entry: Dictionary = _table[cmd]
 		var args: Array = entry.args
-		var arity := int(Cli.ARG_MAX[cmd])
+		var arity := int(Session.ARG_MAX[cmd])
 		var slots := "%s" % [args]
 		assert_eq(args.size(), arity,
 				"'%s' has ARG_MAX arity %d but the README table shows %d slot(s) %s at %s"
@@ -335,7 +335,7 @@ func test_optional_slots_match_between_help_and_the_table() -> void:
 				"'%s' argument slots drifted: HELP %s vs README table %s at %s" % [cmd, h, t, where])
 		assert_eq(to, ho, ("'%s' optional slots drifted: HELP marks %d of %s optional, the README "
 				+ "table marks %d of %s optional at %s") % [cmd, ho, h, to, t, where])
-		var arity := int(Cli.ARG_MAX.get(cmd, 0))
+		var arity := int(Session.ARG_MAX.get(cmd, 0))
 		var too_many := "'%s' documents %d HELP argument(s) but ARG_MAX groups only %d"
 		assert_lte(help_args.size(), arity,
 				too_many % [cmd, help_args.size(), arity]
