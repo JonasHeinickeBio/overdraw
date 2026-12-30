@@ -4,16 +4,20 @@ The canonical rulebook for Overdraw, transcribed from the shipped rules engine.
 Citations are `file:line` in `scripts/core/` (`card.gd`, `deck.gd`, `player.gd`,
 `game_state.gd`, `bot.gd`), plus `scripts/cli/cli_session.gd` and
 `scripts/ui/main.gd` where a limit lives in a frontend. Verified against `main` at
-`8e6e887` (engine `game_state.gd` still the post-PR-#22 `retired`-pile engine; the
+`32103b1` (engine `game_state.gd` still the post-PR-#22 `retired`-pile engine; the
 `cli_session.gd` cites below `_cmd_action` were re-derived after PR #37 unified the
 Squall transcript render for bot turns, and the toolchain is now Godot 4.8 / GUT
 9.7.1 per PR #38, which changes no rule). The CLI citations were re-derived a second
 time when the command engine moved out of `cli.gd` into `CliSession`
 (`scripts/cli/cli_session.gd`), which is where the headless CLI's rules live now:
 both front ends print the same `cli_session.gd` output, so a line range there is
-what a citation means. Where
-this document and the short README summary differ in wording, this document and
-the code are authoritative.
+what a citation means. Where this document and the short README summary differ in
+wording, this document and the code are authoritative.
+
+Every `file:line` below is a claim about what the code at those lines says, and
+`tools/citecheck.py` — the last stage of `tools/check.sh` — checks each one
+against the file by content. A change that moves lines in a cited file has to
+re-derive the citations that point at them, in the same PR.
 
 **One ruleset.** There are no variants, modules, or house rules: the engine
 implements exactly the rules below and nothing else.
@@ -102,7 +106,7 @@ its face value (`player.gd:42-45`).
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Copies | 1 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | **79** |
 
-`1 + (1+2+…+12) = 1 + 78 = 79`, pinned by `tests/test_deck.gd:70-76`. Two
+`1 + (1+2+…+12) = 1 + 78 = 79`, pinned by `tests/test_deck.gd:71-77`. Two
 consequences worth knowing while playing:
 
 - **`0` and `1` can never bust you.** Each exists once, so no seat can ever hold
@@ -123,7 +127,7 @@ consequences worth knowing while playing:
 | 3 | **Parachute** | PARACHUTE | — | held; cancels one duplicate draw | `deck.gd:22` |
 
 Total: 79 numbers + 4 bonuses + 2 multipliers + 9 action cards = **94**.
-Counts are pinned individually by `tests/test_deck.gd:62-96`.
+Counts are pinned individually by `tests/test_deck.gd:63-98`.
 
 Display names come from `Card.display_name()` (`card.gd:68-82`): numbers print
 as `10`, bonuses as `+6`, the multiplier as `x2`, actions as `Anchor`, `Squall`,
@@ -236,7 +240,7 @@ bust, and it cannot be targeted by Anchor or Squall (`game_state.gd:159`).
 ### 4.3 Duplicate = BUST
 
 Busting is only possible on a **number card that duplicates a value already in
-your row** (`game_state.gd:227-237` → `player.bust()`, `player.gd:64-72`).
+your row** (`game_state.gd:227-237` → `player.bust()`, `player.gd:64-71`).
 
 What is lost is the **round's provisional points — never banked totals**:
 
@@ -293,7 +297,7 @@ Reach **7 distinct number values** in your row (`Card.OVERDRAW_COUNT = 7`,
 - **It fires once per round.** The guard is `not p.overdraw` plus the `== 7`
   comparison, so an 8th, 9th … 13th unique value adds only face value, never a
   second +15. Verified: `1..7` → base 28, score 43; adding `10` → base 38, score
-  53 — one bonus, not two (`tests/test_scoring.gd:98-107` agrees).
+  53 — one bonus, not two (`tests/test_scoring.gd:98-106` agrees).
 - **Later draws can still bust you.** An Overdraw that busts is worth nothing:
   the flag is cleared in `bust()` (`player.gd:71`) and the +15 is lost with the
   row (it is counted in `lost`, `player.gd:66`).
@@ -400,7 +404,7 @@ in that order, from `player.gd:40-61`:
 1. **Base** = `round_base()` — the sum of every NUMBER **and** every BONUS value
    in your row (`player.gd:42-45`). Multipliers, Parachutes, Anchors and Squalls
    are not in the base (`player.gd:42-45` tests for the two kinds only,
-   `tests/test_scoring.gd:43-49` pins it).
+   `tests/test_scoring.gd:43-47` pins it).
 2. **Multiplier** = `round_multiplier()` — `2` if the row holds a `×2`, else `1`
    (`player.gd:48-52`). Bonuses are already inside the base, so **the `×2`
    doubles your bonuses too**.
@@ -410,7 +414,7 @@ in that order, from `player.gd:40-61`:
 4. **Two `×2` cards do not stack.** `round_multiplier()` returns the value of
    the *first* multiplier found (`player.gd:49-51`), and every multiplier card is
    `value = 2` (`card.gd:35-39`), so two of them are still `×2`, never `×4`.
-   Verified: row `2 5 ×2 ×2` → `(2+5) × 2 = 14` (`tests/test_scoring.gd:68-74`).
+   Verified: row `2 5 ×2 ×2` → `(2+5) × 2 = 14` (`tests/test_scoring.gd:68-73`).
 
 ### 7.2 Worked example
 
@@ -439,10 +443,11 @@ with a `×2` in it would be 79 (`§7.2`), which is why the Overdraw flag is wort
 holding for if you are also holding a multiplier.
 
 **C. What a bust costs.** Row `1 2 3 4 5 6 7 ×2`, Overdraw already set, then you
-draw a second `7`: `round_score()` = (28 × 2) + 15 = **71**, so `lost = 71`
-(`player.gd:66`, `tests/test_scoring.gd:111-119`) and your `total_score` does
-not move. The 71 exists only in the log (`"<seat> BUSTS on 7!"` … `"<seat> loses
-the round (71 lost)"`), never on the scoreboard.
+draw a second `7`: `round_score()` = (28 × 2) + 15 = **71**, pinned by
+`tests/test_scoring.gd:88-95`, and `lost` takes exactly that round score
+(`player.gd:66`, `tests/test_scoring.gd:111-117`), so no banked point moves. The
+71 exists only in the log (`"<seat> BUSTS on 7!"` … `"<seat> loses the round (71
+lost)"`), never on the scoreboard.
 
 ### 7.4 Accumulation
 
@@ -468,9 +473,9 @@ winner finishes around 208 points (`Appendix A.3`).
 | **Second Parachute while one is held** | No stacking: `parachute_held` is a bool, the second card is consumed and grants nothing | `game_state.gd:248-251`, `player.gd:17` |
 | **Parachute + Squall** | The save absorbs the first duplicate *inside* the forced draws and the remaining forced draws still happen (only a bust or an empty deck breaks the loop). Verified: target holding `4` + Parachute, forced `8, 4, 11` → 3 draws, spent Parachute, row `4 8 11`, not busted | `game_state.gd:169-183`, `game_state.gd:228-232` |
 | **Anchor/Squall a Squall's forced draw turns up** | Discarded on the spot — the target is not on turn, so it gets no pending action and turn order is untouched: the card is logged (`"<seat>'s forced draw flips <card> — discarded, no effect"`), flagged `discarded_action = true` on that draw's result, and stays in the `retired` pile. See `§6.3` | `game_state.gd:177-189` |
-| **8+ unique numbers** | Still exactly one `+15`; extra uniques pay face value only | `game_state.gd:241`, `tests/test_scoring.gd:98-107` |
+| **8+ unique numbers** | Still exactly one `+15`; extra uniques pay face value only | `game_state.gd:241`, `tests/test_scoring.gd:98-106` |
 | **Overdraw then a later duplicate** | Busts as normal (the flag gives no protection); a held Parachute still saves it | `game_state.gd:227-237` |
-| **Empty row at STAY** (opening discarded, stays at once) | Banks **0** — legal, scores nothing, and the seat is out of the round | `player.gd:40-45`, `tests/test_scoring.gd:50-56`, `game_state.gd:138-145` |
+| **Empty row at STAY** (opening discarded, stays at once) | Banks **0** — legal, scores nothing, and the seat is out of the round | `player.gd:40-45`, `tests/test_scoring.gd:50-54`, `game_state.gd:138-145` |
 | **Pending action and turn order** | The turn cannot pass while an action is pending, so an action can never be handed to the next seat, and a round can never end with one unresolved | `game_state.gd:125-129`, `game_state.gd:273-274` |
 | **HIT/STAY while `ACTION_PENDING`, or after `ROUND_END`** | Engine assertion — the frontends check the phase first and print `not your turn to draw (phase: …)` | `game_state.gd:116`, `game_state.gd:140`, `cli_session.gd:776-783` |
 | **Fewer than two seats** | Rejected at game start (`assert`); a 1-seat game is not possible | `game_state.gd:54` |
@@ -531,10 +536,11 @@ profiles — seat `i` gets `RECKLESS, BALANCED, CAUTIOUS` cyclically
 
 ### A.3 Measured balance
 
-From the seat-controlled balance sweep run against this engine (working note
-`balance-sweep.md`, task `balance-tuning`, base `21b25f9`; n ≥ 500 per config,
-n = 3000 mixed, n = 1000 head-to-head). Numbers are reproduced here, not
-re-derived.
+From the seat-controlled balance sweep run against this engine in December 2026
+(task `balance-tuning`, base commit `21b25f9`, recorded in a working note kept
+outside this repository; n ≥ 500 per config, n = 3000 mixed, n = 1000
+head-to-head). The numbers are reproduced here, not re-derived, and the note they
+came from is not part of the tree.
 
 Baseline, CLI `sim 500 3` (mixed R/B/C seats): **avg 8.5 rounds, ~170 points per
 player**.
@@ -589,7 +595,7 @@ the CLI and the tests all drive the identical game.
   by the seeded RNG (`deck.gd:27-33`), one shuffle per round
   (`game_state.gd:76-77`). `draw()` pops from the back of that array
   (`deck.gd:36-38`), which is why a test can stack the deck by appending in
-  reverse draw order (`tests/test_game_state.gd:24-36`).
+  reverse draw order (`tests/test_game_state.gd:24-35`).
 - **Same seed ⇒ same game.** Same seed, seat count/names, and decision sequence
   reproduce the deal, the log, and the winner byte-for-byte; the bot is
   deterministic too (constant thresholds, pure functions of state, seat-index

@@ -28,3 +28,7 @@ Thumbs.db
 
 # --- Logs ---
 *.log
+
+# Python bytecode (tools/citecheck.py is stdlib-only Python)
+__pycache__/
+*.py[cod]
