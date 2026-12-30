@@ -387,7 +387,10 @@ Rules of thumb:
   so every game in a sub-second run shared one seed and reported identical results
   (e.g. `20-0-0`). `_cmd_sim` now picks `seed` (or the clock when `seed == 0`)
   *once* and offsets it per game, so `sim N bots 0` varies between games while a
-  non-zero seed stays reproducible. `_cmd_matchup` batches the same way (one base,
+  positive seed stays reproducible. A **negative** seed is refused by both batched
+  commands, not clamped: counting up from below zero crosses the `0` the engine
+  treats as random, which would leave the report printing one seed and replaying
+  another. `_cmd_matchup` batches the same way (one base,
   `base + game`), and hands each game its two seat profiles by parity, so a seeded
   head-to-head replays byte for byte and neither profile keeps the first-to-act seat.
 - **`json` mode is a pure read, not a second engine.** `scripts/cli/report.gd`

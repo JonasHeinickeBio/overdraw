@@ -142,7 +142,8 @@ func test_sim_usage_line_is_an_error() -> void:
 	## Out-of-range arguments are a reportable failure, not a print: this is what
 	## makes `++ --cmd "sim 0 3"` exit non-zero in the exported route.
 	var s := _session()
-	assert_eq(s.run_line("sim 0 3 7"), "usage: sim <games 1-10000> <bots 2-8> [seed]")
+	assert_eq(s.run_line("sim 0 3 7"),
+			"usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]")
 	assert_true(s.failed, "a rejected `sim` flags the session")
 
 

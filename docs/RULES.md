@@ -734,7 +734,11 @@ game and a banked seat is still worth overriding (`_seat_indices()`,
 (`cli_session.gd:604-606`), played out by the same loop `sim` uses
 (`cli_session.gd:661-662`) and seeded off a single base the same way
 (`cli_session.gd:609`, see Appendix B), so a fixed seed makes the whole report
-reproducible and `0` leaves it to the clock. There is no export tail: the point is
+reproducible and `0` leaves it to the clock. A negative base is refused by the
+same usage line instead of played: game *i* gets `base + i`, so a base below zero
+crosses the `0` that `start_game` reads as "reseed from the clock"
+(`game_state.gd:60`), and the report would print a seed that does not replay it
+(`_seed_base`, `cli_session.gd:1001-1010`). There is no export tail: the point is
 the comparison, not the rows.
 
 The counts are per **side**, never per seat. A is the first profile typed and B the
@@ -900,12 +904,16 @@ the CLI and the tests all drive the identical game.
   computed from state only (`game_state.gd:321-333`); the 500-line log cap is
   cosmetic; and no rule reads wall-clock time, seat names, or display state.
 - **`sim` batching:** `_cmd_sim` derives one `base` per run — the given seed, or
-  the clock when seed `0` was asked for — and seeds game *i* with `base + i`
-  (`cli_session.gd:560`, `cli_session.gd:571`). So the games in one `sim` run always differ, and
-  a **non-zero** seed base makes the whole batch reproducible while `0` stays
-  random per run. Earlier builds passed `0` straight through, which reseeded from
-  the clock per game and made a run collapse onto one deal (fixed in `1f9bc26`;
-  the balance-sweep note records the old artifact).
+  the clock when seed `0` was asked for (`_seed_base`, `cli_session.gd:1001-1010`)
+  — and seeds game *i* with `base + i` (`cli_session.gd:560`, `cli_session.gd:571`).
+  So the games in one `sim` run always differ, and a **positive** seed base makes
+  the whole batch reproducible while `0` stays random per run. A **negative** base
+  is refused by the usage check instead (`cli_session.gd:552-554`, and the same rule
+  in `matchup`, `cli_session.gd:604-606`): counting up from below zero crosses the
+  `0` above, so such a run prints one seed and replays another. Earlier builds
+  passed `0` straight through, which reseeded from the clock per game and made a run
+  collapse onto one deal (fixed in `1f9bc26`; the balance-sweep note records the old
+  artifact).
 
 ## Appendix C — Replaying a game
 

@@ -549,15 +549,15 @@ func _cmd_sim(parts: Array) -> void:
 	if not fmt.is_empty() and not EXPORT_WORDS.has(fmt):
 		_fail("usage: sim <games 1-10000> <bots 2-8> [seed] [csv|jsonl]")
 		return
-	if games < 1 or games > 10000 or bots < 2 or bots > 8:
-		_fail("usage: sim <games 1-10000> <bots 2-8> [seed]")
+	if games < 1 or games > 10000 or bots < 2 or bots > 8 or seed_val < 0:
+		_fail("usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]")
 		return
-	# Seed every game off a single base so the N games in one run are all
-	# different.  Passing `0` straight to start_game (the old behaviour) made the
-	# engine reseed from the wall clock once per game, so all games started inside
-	# the same second shared one seed and produced identical results (e.g. 20-0-0).
-	# A non-zero `seed` stays reproducible; `0` stays non-deterministic per run.
-	var base: int = seed_val if seed_val != 0 else Time.get_unix_time_from_system()
+	# Seed every game off a single base so the N games in one run all differ, and
+	# refuse a negative seed above: game i is seeded `base + i`, so a base below
+	# zero crosses `0`, which start_game reads as "reseed from the clock" and the
+	# run stops replaying from the seed it prints.  `_seed_base` holds the rule,
+	# including why `0` is resolved here rather than passed through (1f9bc26).
+	var base: int = _seed_base(seed_val)
 	var wins := {}
 	var completed := 0  ## games that actually reached GAME_OVER
 	var rounds_total := 0
@@ -601,12 +601,12 @@ func _cmd_matchup(parts: Array) -> void:
 	var prof_b := _profile_arg(parts, 2)
 	var games := _int_arg(parts, 3, 0)  # 0 is out of bounds, so `games` is required
 	var seed_val := _int_arg(parts, 4, 0)
-	if prof_a < 0 or prof_b < 0 or games < 1 or games > 200:
-		_fail("usage: matchup <profileA> <profileB> <games 1-200> [seed]")
+	if prof_a < 0 or prof_b < 0 or games < 1 or games > 200 or seed_val < 0:
+		_fail("usage: matchup <profileA> <profileB> <games 1-200> [seed 0 or positive]")
 		return
 	# One base, offset per game, for the same reason `sim` does it (see `_cmd_sim`):
 	# passing 0 to `start_game` per game would reseed from the clock every time.
-	var base: int = seed_val if seed_val != 0 else Time.get_unix_time_from_system()
+	var base: int = _seed_base(seed_val)
 	var wins := [0, 0]  ## wins per side, by input order: 0 = profileA, 1 = profileB
 	var dealt := [0, 0]  ## games each side held the dealer seat
 	var completed := 0  ## games that actually reached GAME_OVER
@@ -996,6 +996,18 @@ func _int_arg(parts: Array, idx: int, fallback: int) -> int:
 	if parts.size() > idx and parts[idx].is_valid_int():
 		return parts[idx].to_int()
 	return fallback
+
+
+static func _seed_base(seed_val: int) -> int:
+	## The base seed a batched run numbers its games from (`_cmd_sim`,
+	## `_cmd_matchup`): the seed as given, or the wall clock when `0` was asked for.
+	## `0` is resolved *here* rather than passed to `start_game`, where the engine
+	## reads it as "reseed now" once per game, so a batch started inside the same
+	## second collapsed onto one deal (fixed in `1f9bc26`).  A negative seed is not
+	## resolved but refused by the callers, who own the usage message: game *i* is
+	## seeded `base + i`, so a base below zero walks through `0` mid-batch and the
+	## report prints a seed that does not replay it.
+	return seed_val if seed_val != 0 else Time.get_unix_time_from_system()
 
 
 static func _export_block(fmt: String, rows: Array, bots: int) -> PackedStringArray:

@@ -42,6 +42,14 @@ Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
   for the next seat. Redaction is render-only — `state.log` is never mutated, so
   the headless CLI transcript is byte-for-byte unchanged. (#68)
 
+- A `sim` or `matchup` run given a negative seed is refused rather than played. Both
+  number their games `seed`, `seed+1`, …, and the engine reads a seed of `0` as
+  "reseed from the wall clock", so a base below zero crossed that sentinel part-way
+  through the batch: the report printed the base that was typed and no run typed with
+  it reproduced the games behind the numbers. The base is now resolved once per run in
+  `_seed_base`, and both usage lines name the accepted seeds (`0` for random,
+  otherwise positive). (#70)
+
 ### Continuous integration
 
 - The durable web URL `docs/BUILD.md` advertises is now real. The release

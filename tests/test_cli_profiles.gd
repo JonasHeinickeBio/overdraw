@@ -20,14 +20,16 @@ extends GutTest
 ## the pre-change CLI at main, so they are a regression lock, not a restatement of
 ## what the code does now.
 ##
-## Every test uses a FIXED, non-zero seed (0 means "take the clock"), and the
-## matchup runs are 2-4 games: the report itself is what is asserted, not the
-## balance of the profiles, so a small n is both enough and cheap.
+## Every test uses a FIXED, positive seed (0 means "take the clock", a negative base
+## is refused because the run counts up through it — see
+## `test_a_seed_that_would_cross_zero_is_refused`), and the matchup runs are 2-4
+## games: the report itself is what is asserted, not the balance of the profiles, so
+## a small n is both enough and cheap.
 
 const Session := preload("res://scripts/cli/cli_session.gd")
 
 const SEED := 42
-const USAGE := "usage: matchup <profileA> <profileB> <games 1-200> [seed]"
+const USAGE := "usage: matchup <profileA> <profileB> <games 1-200> [seed 0 or positive]"
 
 
 # ---------------------------------------------------------------- helpers
@@ -248,6 +250,28 @@ func test_matchup_guards_its_bounds_like_sim_guards_its_own() -> void:
 		var s := Session.new()
 		assert_eq(s.run_line(line), USAGE, "'%s' is refused with the usage line" % line)
 		assert_true(s.failed, "'%s' counts as a failed command" % line)
+
+
+func test_a_seed_that_would_cross_zero_is_refused() -> void:
+	## Regression from PR #70's review: `matchup reckless cautious 2 -1` used to run,
+	## seed its second game with `-1 + 1 == 0`, and `start_game` reads a seed of 0 as
+	## "reseed from the clock" (`game_state.gd:60`) — so the report printed `seed: -1`
+	## while nothing typed `-1` replays it.  A base below zero is therefore refused,
+	## in both batched commands, and `0` itself keeps meaning "random" (`_seed_base`).
+	for line in ["matchup reckless cautious 2 -1", "matchup balanced cautious 4 -100",
+			"sim 3 2 -1", "sim 100 4 -9"]:
+		var s := Session.new()
+		var out := String(s.run_line(line))
+		assert_true(s.failed, "'%s' is refused, not played" % line)
+		assert_true(out.contains("seed"), "'%s' names the slot: %s" % [line, out])
+		assert_false(out.contains("games ("), "no report for '%s': %s" % [line, out])
+	# A positive base still plays, and the printed seed is the one to type again.
+	var played := Session.new().run_line("matchup reckless cautious 2 21")
+	assert_true(played.begins_with("matchup: 2 games"), "a positive seed plays: %s" % played)
+	assert_true(played.contains("  seed: 21"), "the base prints back as typed: %s" % played)
+	# `0` is not refused: it is the random path, resolved to a base of its own.
+	var random := Session.new().run_line("sim 2 2 0")
+	assert_true(random.begins_with("sim: 2 games"), "seed 0 still runs: %s" % random)
 
 
 func test_matchup_leaves_the_game_on_the_table_alone() -> void:
