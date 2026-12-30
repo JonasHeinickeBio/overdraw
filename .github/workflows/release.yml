@@ -18,15 +18,6 @@ on:
     branches:
       - main
   workflow_dispatch:
-    inputs:
-      wine_experiment:
-        description: "Install wine64 and time every phase (measurement only; never fails the job)"
-        type: choice
-        required: false
-        default: "no"
-        options:
-          - "no"
-          - "yes"
 
 permissions:
   contents: write # gh release create/upload on tag pushes
@@ -365,59 +356,6 @@ jobs:
           godot --headless --path . --export-release "$WIN_PRESET" "$WIN_OUT"
           ls -l build
 
-      - name: Measure the wine option (dispatch experiment only)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.wine_experiment == 'yes'
-        run: |
-          set +e
-          # The measurement this workflow's own first attempt had to teach. Actions
-          # runs bash with -e, so a probe meant never to fail the job still can: the
-          # first version of this step died on `command -v wine` returning 1 — a real
-          # finding (see the winebin line below) that was never supposed to be fatal.
-          # `set +e`, written out, is the only way to take that back.
-          total=$SECONDS
-          echo "wine experiment: before — command -v wine -> $(command -v wine || echo '<absent>')"
-          sudo apt-get update -qq >/tmp/wine-update.log 2>&1 || echo "wine experiment: apt-get update failed (continuing)"
-          sudo apt-get install --no-install-recommends -s wine64 2>&1 \
-            | grep -E "^(Need to get|After this operation)" | sed 's/^/wine experiment: plan — /'
-          t0=$SECONDS
-          sudo apt-get install -y -qq --no-install-recommends wine64 >/tmp/wine-apt.log 2>&1
-          echo "wine experiment: apt-get install --no-install-recommends wine64 -> $((SECONDS - t0))s (rc=$?)"
-          tail -5 /tmp/wine-apt.log | sed 's/^/wine experiment: apt: /'
-          # Which command did the package actually install? On a 64-bit-only runner
-          # `wine64` is the binary you get; plain `wine` comes from the `wine`
-          # metapackage, which wants wine32 and so an i386 architecture the image
-          # does not have enabled. Naming that matters: a smoke step gated on
-          # `command -v wine` would stay NOT RUN forever on a runner that can, in
-          # fact, run the .exe.
-          winebin="$(command -v wine || command -v wine64 || true)"
-          echo "wine experiment: launcher resolved to '${winebin:-<none>}' ($("${winebin:-true}" --version 2>&1 | head -1))"
-          if [ -z "$winebin" ]; then
-            echo "VERDICT experiment: wine is not runnable after the install — the runtime path is closed on this image"
-            exit 0
-          fi
-          t0=$SECONDS
-          timeout 180 "$winebin" --version >/dev/null 2>&1
-          echo "wine experiment: binary probe -> $((SECONDS - t0))s (rc=$?)"
-          t0=$SECONDS
-          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 300 "$winebin" wineboot --init >/tmp/wine-prefix.log 2>&1
-          echo "wine experiment: fresh prefix (wineboot --init) -> $((SECONDS - t0))s (rc=$?)"
-          echo "wine experiment: prefix on disk: $(du -sh "$HOME/.wine" 2>/dev/null | cut -f1)"
-          t0=$SECONDS
-          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 "$winebin" ./build/overdraw.exe \
-            --headless --quit-after 5 </dev/null >/tmp/wine-run.log 2>&1
-          echo "wine experiment: overdraw.exe --headless --quit-after 5 -> $((SECONDS - t0))s (rc=$?)"
-          grep -m1 -F "Godot Engine v" /tmp/wine-run.log | sed 's/^/wine experiment: banner: /'
-          echo "wine experiment: run log is $(wc -c </tmp/wine-run.log) bytes"
-          tail -12 /tmp/wine-run.log | sed 's/^/wine experiment: log: /'
-          t0=$SECONDS
-          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 "$winebin" ./build/overdraw.exe \
-            --headless ++ --cmd "new 1 2 42" --cmd status </dev/null >/tmp/wine-cli.log 2>&1
-          echo "wine experiment: CLI session -> $((SECONDS - t0))s (rc=$?)"
-          echo "wine experiment: 'Round 1' lines in the CLI output: $(grep -c "Round 1" /tmp/wine-cli.log)"
-          head -6 /tmp/wine-cli.log | sed 's/^/wine experiment: cli: /'
-          tail -4 /tmp/wine-cli.log | sed 's/^/wine experiment: cli tail: /'
-          echo "VERDICT experiment: whole wine path took $((SECONDS - total))s wall"
-
       # What can be proven about a Windows binary on a Linux runner without running
       # it, and what cannot. Proven here, against the bytes as they ship: each file
       # is a PE32+ x86-64 executable with the subsystem it is supposed to have; the
@@ -613,55 +551,87 @@ jobs:
           ( cd "${WIN_OUT%/*}" && sha256sum -c "$base.sha256" "$stub.sha256" )
           cat "$WIN_OUT.sha256" "${WIN_OUT%/*}/$stub.sha256"
 
-      # The one thing no Linux runner can promise: that the .exe starts.
+      # The one thing a Linux runner was assumed not to be able to promise: that the
+      # .exe starts. It can, through wine, and the measurement says it is cheap:
+      # ubuntu-latest has no wine in the image (both `command -v wine` and
+      # `command -v wine64` come back empty — the job's own log, 2026-12-30), but apt
+      # installs wine64 in 57 s, a fresh prefix costs 9 s, and the exported binary then
+      # boots and plays a fixed-seed CLI game in under a second each. The whole wine
+      # path measured 74 s in job of 153 s, against a 30-minute ceiling, so the runtime
+      # is a gate here rather than a footnote: an asset this cheap to execute has no
+      # business shipping unexecuted.
       #
-      # Measured on ubuntu-latest (2026-12-30, this job's own log): neither `wine`
-      # nor `wine64` is in the image, and the job does not install one for a tag
-      # release — the next step is where that cost gets measured, on a dispatch only.
-      # wine64 has to be looked for by name because apt's `wine64` package installs
-      # that binary and leaves plain `wine` to the `wine` metapackage, which wants
-      # wine32 and an i386 architecture the runner image does not enable. A gate
-      # written only as `command -v wine` would print NOT RUN forever on a runner
-      # that could actually run the asset.
+      # `wine64` is looked up by both names because apt's wine64 package installs
+      # /usr/bin/wine64 and leaves plain `wine` to the wine metapackage, which wants
+      # wine32 and an i386 architecture the runner image does not enable.
       #
-      # When wine IS present this is a hard gate, not a report: boot the export,
-      # then play a fixed-seed CLI session out of it, and fail the release if either
-      # misbehaves. Once the runner can run the thing there is no excuse for
-      # shipping it broken.
-      - name: Smoke test Windows build (wine, only when the runner has it)
+      # The one thing that stays non-fatal is the install itself: if apt or the mirror
+      # is down, the structural gate above has already passed and the release should
+      # ship, with a warning saying the runtime went unproven this time. Everything
+      # after the launcher exists IS fatal — a binary that fails under an available
+      # translator is a broken asset, not a missing dependency.
+      - name: Smoke test Windows build (wine)
         run: |
           set -uo pipefail
           cd build
           winebin="$(command -v wine || command -v wine64 || true)"
-          if [ -n "$winebin" ]; then
-            echo "wine smoke: launcher $winebin ($("$winebin" --version 2>&1 | head -1))"
-            # WINEDEBUG=-all keeps the prefix's own chatter off the log (a first run
-            # builds the prefix in place, which is slow and loud); WINEDLLOVERRIDES
-            # stops wine fetching its gecko/mono installers for a game that loads
-            # neither.
-            if ! timeout 300 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
-                 "$winebin" ./overdraw.exe --headless --quit-after 5 \
-                 </dev/null > win.log 2>&1; then
-              echo "wine smoke: the exported binary did not boot — evidence:"
-              tail -40 win.log
-              exit 1
+          if [ -z "$winebin" ]; then
+            t0=$SECONDS
+            # -qq on both: the package log is ~200 lines of unpacking noise and the
+            # only number worth having is the wall time, printed right after.
+            if ! (timeout 300 sudo apt-get update -qq && \
+                  timeout 600 sudo apt-get install -y -qq --no-install-recommends wine64) \
+                 >/tmp/wine-apt.log 2>&1; then
+              echo "::warning::windows smoke: no wine on this runner and the apt install failed after $((SECONDS - t0))s — overdraw.exe ships structurally verified but unrun this time. Last lines:"
+              tail -8 /tmp/wine-apt.log
+              exit 0
             fi
-            grep -q "Godot Engine v" win.log || { echo "wine smoke: booted without the engine banner:"; tail -20 win.log; exit 1; }
-            if ! timeout 300 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
-                 "$winebin" ./overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
-                 </dev/null > win-cli.log 2>&1; then
-              echo "wine smoke: the CLI session did not complete — evidence:"
-              tail -40 win-cli.log
-              exit 1
+            echo "windows smoke: installed wine64 via apt in $((SECONDS - t0))s (74 s of headroom-evidence: the same install measured 57 s here on 2026-12-30)"
+            winebin="$(command -v wine || command -v wine64 || true)"
+            if [ -z "$winebin" ]; then
+              echo "::warning::windows smoke: apt reported success but neither wine nor wine64 is on PATH — shipping unrun"
+              exit 0
             fi
-            grep -q "Round 1" win-cli.log || { echo "wine smoke: no round in the CLI output:"; tail -20 win-cli.log; exit 1; }
-            echo "wine smoke: overdraw.exe booted and played a fixed-seed game under wine"
-          else
-            echo "windows smoke: NOT RUN — this runner has neither wine nor wine64" \
-              "(command -v finds nothing), and the job does not install one for a tag" \
-              "release; overdraw.exe ships as a structurally verified export whose" \
-              "runtime is unproven on Linux CI."
           fi
+          echo "windows smoke: launcher $winebin ($("$winebin" --version 2>&1 | head -1))"
+          # A first run builds the prefix in place; doing it explicitly keeps the cost
+          # out of the boot step's timing and off the boot step's log. WINEDEBUG=-all
+          # because a fresh prefix is loud, WINEDLLOVERRIDES because wine would
+          # otherwise try to fetch its gecko/mono installers for a card game that
+          # loads neither.
+          t0=$SECONDS
+          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 300 \
+            "$winebin" wineboot --init >/dev/null 2>&1 || true
+          echo "windows smoke: wine prefix ready in $((SECONDS - t0))s"
+          t0=$SECONDS
+          if ! timeout 300 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
+               "$winebin" ./overdraw.exe --headless --quit-after 5 \
+               </dev/null > win.log 2>&1; then
+            echo "wine smoke: the exported binary did not boot — evidence:"
+            tail -40 win.log
+            exit 1
+          fi
+          echo "windows smoke: booted in $((SECONDS - t0))s"
+          grep -q "Godot Engine v" win.log \
+            || { echo "wine smoke: booted without the engine banner:"; tail -20 win.log; exit 1; }
+          # Same session the Linux smoke plays a few steps earlier, from the same seed.
+          # Godot's own exit-time RID leak report is a known baseline in this project
+          # (the Linux smoke filters it); it is not what this gate looks at — exit
+          # code, banner and the round line are.
+          t0=$SECONDS
+          if ! timeout 300 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
+               "$winebin" ./overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
+               </dev/null > win-cli.log 2>&1; then
+            echo "wine smoke: the CLI session did not complete — evidence:"
+            tail -40 win-cli.log
+            exit 1
+          fi
+          grep -q "Round 1" win-cli.log \
+            || { echo "wine smoke: no round in the CLI output:"; tail -20 win-cli.log; exit 1; }
+          echo "windows smoke: CLI session played in $((SECONDS - t0))s. Linux and Windows 'Round 1' lines, same seed:"
+          grep -h "Round 1" cli.log win-cli.log | sed 's/^/  /'
+          echo "windows smoke: overdraw.exe boots and plays a fixed-seed game under wine"
+
 
       # Second preset, same engine and same import cache: the browser build. The
       # export writes a folder of static files whose names come from export_path

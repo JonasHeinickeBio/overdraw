@@ -111,42 +111,57 @@ Third preset, same engine, same import cache, same heredoc:
 mkdir -p build && godot --headless --path . --export-release "Windows Desktop" build/overdraw.exe
 ```
 
-**The cost of the leg is close to zero, and the measurement is the reason.**
-`export_templates.tpz` for 4.8-stable is **1,351,038,273 bytes** and already contains
-every platform's templates, so Windows costs no extra download — the job was paying
-for all 1.35 GB before this change existed, to extract the Linux and Web members and
-throw the rest away. The Windows x86_64 pair is `windows_release_x86_64.exe`
-(104,544,768 bytes on disk, 37,350,836 of them inside the tpz) and the console
-wrapper `windows_release_x86_64_console.exe` (193,225). Extraction is a few seconds
-and ~105 MB in the runner's home; there is no cache in front of either, because the
-tpz is fetched whole on every run anyway and no runner-side cache is configured for
-it in this workflow. The export itself took **5.7 s** locally on a 4.8 editor, next
-to the ~5 s the Linux one costs; the `export` job that ships all three builds, the
-five browser gates and the uploads ran its two-platform self in **89 s** on the
-v0.2.4 tag, against a 30-minute ceiling, so the leg has nowhere near as much time as
-it has to fill.
+**The leg is cheap, and the job's own log is the receipt.** `export_templates.tpz`
+for 4.8-stable is **1,351,038,273 bytes** and already contains every platform, so
+Windows costs no extra download: the job was paying for all 1.35 GB before this change
+existed, to extract the Linux and Web members and throw the rest away. Only two of the
+twelve `windows_*` members are extracted — `windows_release_x86_64.exe` (104,544,768
+bytes on disk, 37,350,836 of them inside the tpz) and
+`windows_release_x86_64_console.exe` (193,225) — and the step that fetches the archive
+and unpacks Linux + Web + Windows + `version.txt` prints its own number:
+**12 s**, of which the step's own timer says **6 s** is the unzip. Measured in the
+dispatch run of 2026-12-30, step windows from the job log:
+
+| Step | Time |
+| --- | --- |
+| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 12 s |
+| Export Linux/X11 | 2 s |
+| **Export Windows Desktop** | **2 s** |
+| **Verify Windows export** (PE + pack, against the Linux binary) | 1 s |
+| **Smoke test Windows build (wine)** — install, prefix, boot, CLI session | **74 s** |
+| Upload Windows artifact | 3 s |
+| The whole `export` job, three builds + five browser gates + uploads + the notes dry pass | **153 s** |
+
+For comparison, the same job's two-platform self on the `v0.2.4` tag took **89 s**,
+against a `timeout-minutes: 30` ceiling. Nearly all of the added minute is `apt`
+installing wine (57 s of it), which buys the runtime proof below. There is no cache in
+front of the tpz or the templates, because the tpz is fetched whole on every run anyway
+and this workflow configures no runner-side cache for it.
 
 Cross-exporting from Linux needs no Windows toolchain: the templates are prebuilt,
 `embed_pck` appends the pack to a copy of the template, and the version resource and
-icon are rewritten in-process by the editor. No mingw, no wine, no signing.
+icon are rewritten in-process by the exporter. No mingw, no signing, and the export
+itself needs no wine either — wine shows up only once the bytes exist.
 
-**Two files, because one exe is not enough.** `overdraw.exe` is the GUI-subsystem
-executable — that is what the official release template is — so a terminal that runs
-it gets a game window and **no stdout**. This project's shipped native binary is also
-its agent CLI, and `debug/export_console_wrapper=2` is what makes the export copy the
-template's console-subsystem stub out next to it as `overdraw.console.exe`. On
+**Two files, because one exe is not enough.** `overdraw.exe` is a GUI-subsystem
+executable — that is what the official release template is — so a terminal that runs it
+gets a game window and **no stdout**. This project's shipped native binary is also its
+agent CLI, and `debug/export_console_wrapper=2` is what makes the export copy the
+template's console-subsystem stub out next to it as `overdraw.console.exe` (Godot
+inserts `.console` before the extension; the name is derived, not configurable). On
 Windows, run **`overdraw.console.exe`** for CLI work (`overdraw.console.exe --headless
-++ --cmd "new 1 2 42" --cmd status`) and either one for the game. The stub is ~90 KB
-after its own resources are rewritten; it launches the game, it does not contain it.
+++ --cmd "new 1 2 42" --cmd status`) and either one for the game. The stub is 90,313
+bytes after its own resources are rewritten; it launches the game, it does not contain
+it.
 
 **Unsigned, and that is a fact, not an oversight.** `codesign/enable=false`: there is
 no Authenticode certificate in this pipeline, so Windows will show a SmartScreen
 warning on first run. Code signing needs a key and a timestamp authority, which is a
 purchase decision, not a workflow step.
 
-**What CI proves about it, and what it does not.** The runner is Linux, so the gate
-(`Verify Windows export`, `platform/windows` options verified against the 4.8 source)
-proves the *bytes* rather than the behaviour:
+### What CI proves about the Windows binary
+
+Two gates, in this order. `Verify Windows export` proves the bytes:
 
 | Check | Why it is worth anything |
 | --- | --- |
@@ -154,51 +169,63 @@ proves the *bytes* rather than the behaviour:
 | the embedded pack's own trailer (`u64 pack size` + `GDPC`) agrees with the file length | the pack is where the exporter says it is |
 | every entry's bytes hash to the md5 its directory records | the payload is intact, not just the table describing it |
 | no entry points outside the file | the pack cannot reference data that is not shipped |
-| the pack's file table — paths, sizes, md5s — is **identical to the Linux binary's**, and contains `project.binary`, `scenes/main.tscn.remap`, `scripts/cli/cli.gdc`, `scripts/cli/cli_runner.gdc` | the game inside the `.exe` is the same game the Linux smoke step booted and played minutes earlier, in the same job |
+| the pack's file table — paths, sizes, md5s — is **identical to the Linux binary's**, and contains `project.binary`, `scenes/main.tscn.remap`, `scripts/cli/cli.gdc`, `scripts/cli/cli_runner.gdc` | the game inside the `.exe` is the same game the Linux smoke step booted and played seconds earlier, in the same job |
 
-Measured in the release job itself, and locally before it: 34 pack entries carrying
-**113,617 bytes** of game data, identical on both sides. The pack block is 116,308
-bytes in `overdraw.exe` against 116,300 in the Linux binary — the 8-byte difference is
-the pack's own directory alignment, not content, which is why the gate compares the
-file tables entry by entry instead of comparing block sizes. The executable is
-**104,556,128 bytes** against the template's 104,544,768: the pack is appended and the
-PE resources (icon, version info) are rewritten in place, so the two are not meant to
-differ by the pack's length and a size diff against the template says nothing about
-what shipped.
+Measured in that run: 34 pack entries carrying **113,617 bytes** of game data, identical
+on both sides. The pack block is 116,308 bytes in `overdraw.exe` against 116,300 in the
+Linux binary — the 8-byte difference is the pack's own directory alignment, not
+content, which is why the gate compares file tables entry by entry instead of comparing
+block sizes. The executable is **104,556,128 bytes** against the template's 104,544,768:
+the pack is appended and the PE resources are rewritten in place, so a size
+diff against the template says nothing about what shipped.
 
-**What it does not prove: that `overdraw.exe` runs.** The `Smoke test Windows build`
-step asks the runner for wine and, when there is none, says so and moves on:
+Then `Smoke test Windows build (wine)` **runs it**, on the same Linux runner. The
+evidence from the measurement run (2026-12-30, dispatch, wine64 installed inside the
+job):
 
 ```
-windows smoke: NOT RUN — this runner has no wine (command -v wine is empty), and the
-job does not install one for it; overdraw.exe ships as a structurally verified export
-whose runtime is unproven on Linux CI.
+wine experiment: launcher resolved to '/usr/bin/wine64' (wine-10.0 (Ubuntu 10.0~repack-12ubuntu1))
+wine experiment: fresh prefix (wineboot --init) -> 9s (rc=0)
+wine experiment: overdraw.exe --headless --quit-after 5 -> 0s (rc=0)
+wine experiment: banner: Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+wine experiment: CLI session -> 0s (rc=0)
+wine experiment: 'Round 1' lines in the CLI output: 1
 ```
 
-That verdict was measured, not assumed: on `ubuntu-latest` on 2026-12-30,
-`command -v wine` in the release job returned nothing (the job's own log records it).
-Installing one was measured before it was declined: `apt-get install
---no-install-recommends -s wine64` resolves to five packages and **199 MB of
-archives** — `libwine` alone is 196.4 MB of that, the `wine64` package is 0.3 MB —
-on top of an `apt-get update`, on top of a first-run `wineboot` prefix, on a mirror
-the job does not control and with no version pin available to it. That is a
-multi-minute, unpinnable dependency added to every release forever, in a job whose
-only other OS-level install is Chrome through an action that exists to do it. The
-`export` step needs none of it: exporting is already proven above. So the install
-stays out of the release path, and the dispatch-only `wine_experiment` input is what
-re-measures the question (apt, prefix, boot and CLI timed separately, never fatal)
-when someone wants the number again rather than the claim.
+Same binary, same `--headless` session the Linux smoke plays a few steps earlier, same
+fixed seed. The gate step (this workflow's current shape) adds the comparison the
+measurement could not make: it greps the round line out of both logs and prints them
+together, so a divergence in the game itself, not just in the exit code, is visible in
+the job — on Linux that line is `--- Round 1 | phase: TURN | deck: 91 left ---`. The
+step is fatal from the moment a launcher exists: no engine banner, no round line, or a
+non-zero exit fails the release. Godot's exit-time RID/ObjectDB leak report appears in the wine log
+too — the same known baseline the Linux smoke filters, and not what this gate reads.
 
-If a runner *does* have wine — a self-hosted one, or a future image — the same
-`Smoke test Windows build` step runs the real smoke with no edit: boot, then a
-fixed-seed CLI session, `timeout 240` on each, and it fails the release if either
-misbehaves, because once the asset can be run there is no excuse for shipping it
-broken.
+Two measured details worth knowing before changing that step. The runner image has
+**neither** `wine` **nor** `wine64` (`command -v` finds nothing before the install), and
+apt's `wine64` package installs `/usr/bin/wine64` while leaving plain `wine` to the
+`wine` metapackage, which wants `wine32` and an i386 architecture the image does not
+enable — so the step resolves `command -v wine || command -v wine64`, and a version of
+this gate that looked only for `wine` would have printed "unproven" on a runner that
+could run the asset. And the install is the whole cost: **57 s** of apt, 9 s of prefix,
+under a second per run. The prefix is ~1.2 GB on disk, which is ephemeral on a hosted
+runner and nothing else.
 
-So: **the Windows export's reproducibility and payload are proven on Linux CI; its
-runtime is unproven there.** The first run of `overdraw.exe` on real Windows is
-still a human observation, and until someone reports one, that is what this section
-means by unproven.
+The install is the only part that is allowed to be non-fatal: if the mirror is down, the
+structural gate has already passed, so a failed `apt` prints a warning annotation and the
+release ships with the runtime unproven *that time*. Everything after a launcher exists
+is fatal.
+
+### What CI does not prove about it
+
+wine is not Windows. `--headless` runs Godot's dummy renderer, exactly as it does on
+Linux, so the boot-and-play gate proves the executable loads, the engine starts, the
+pack opens, and the rules engine plays a game through the CLI — it does not prove the
+windowed path on a real desktop driver, shell behaviour, or anything about SmartScreen
+and antivirus. The first human run of `overdraw.exe` on real Windows is still an
+observation nobody has reported. What changed is where the uncertainty sits: the bytes
+are proven, the binary is proven to execute a game session, and what remains unproven
+is the part of Windows that wine does not implement.
 
 ## Web (HTML5) build
 
