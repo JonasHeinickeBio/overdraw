@@ -15,6 +15,24 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.3` tag, not yet in a release.
 
+### Added
+
+- The web shell the release job ships to Pages now says what the game is, and
+  limits what it will run. A new `Enhance web shell metadata` step writes the Open
+  Graph and Twitter card tags, the page `description`, `theme-color`, a linked
+  `manifest.json` and a `Content-Security-Policy` meta into the exported
+  `index.html` — taking the title and blurb from `project.godot`, both colours from
+  the constants in `scripts/ui/main.gd` that paint the game, and every icon size
+  from that PNG's own IHDR, so nothing is typed into the workflow and a rename in
+  the game goes red instead of quietly dating the site. The policy hashes the
+  shell's own boot script rather than reaching for `'unsafe-inline'`, and three
+  gates hold it: the packaged-artifact step re-hashes the shipped script, the
+  desktop Chrome probe fails on any policy refusal across boot and both clicks, and
+  then proves the policy is live by asking the page to run a script the probe just
+  wrote. `docs/BUILD.md` gains "The web shell contract", including the measured
+  ladder behind each source expression and the one thing not claimed: this build is
+  not an installable PWA. (#73)
+
 ## [0.2.3] - 2026-12-30
 
 Tag `v0.2.3`; PRs #64–#70. Shipped as `overdraw.x86_64` and
