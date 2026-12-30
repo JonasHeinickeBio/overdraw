@@ -317,11 +317,15 @@ $ ./overdraw cmd sim 3 3 7 jsonl | tail -1   # the object for the 3rd game
 tools/check.sh
 ```
 
-That is the whole gate (no Python here, so no ruff/mypy/pytest): it imports the
-project, parse-checks every `.gd` file with `--check-only`, runs the GUT suite,
-then boots the GUI headlessly twice — the main scene for 20 frames, and a driver
-script that presses the UI's own buttons. Non-zero exit on any failure. Use
-`GODOT=/path/to/godot tools/check.sh` when the binary is not on `PATH`.
+That is the whole gate (the game is pure GDScript, so no ruff/mypy/pytest), and
+it is six stages: import the project, parse-check every `.gd` file with
+`--check-only`, run the GUT suite (which has to stay error-free in its output and
+inside a wall-clock budget), boot the GUI headlessly twice — the main scene for
+20 frames and the scripted UI-smoke driver `scripts/tools/ui_smoke.gd`, which
+calls the handlers the buttons are wired to — and re-verify every `file:line`
+citation in `docs/RULES.md` with `tools/citecheck.py`. Non-zero exit on any
+failure. Use `GODOT=/path/to/godot tools/check.sh` when the binary is not on
+`PATH`.
 
 The GUI steps still earn their place: GUT covers `scripts/core` and drives the UI
 too (`tests/test_hotseat_ui.gd` pins the seat naming, `tests/test_ui_picking.gd`
@@ -346,12 +350,17 @@ godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
   -gdir=res://tests -ginclude_subdirs -gexit
 ```
 
-One of those scripts guards this file rather than the game:
+Two of those scripts guard this file rather than the game:
 `tests/test_readme_commands.gd` parses the [CLI command reference](#cli-command-reference)
 table and the fenced `json` example above and compares them against what
 `cli_session.gd`'s `HELP` prints and `CliReport.snapshot()` returns — command words
 and aliases, each command's argument slots (including the optional ones, which is
 how `sim`'s `csv|jsonl` and `json`'s `on|off` stay documented), and the `state` keys.
+Its sister `tests/test_readme_cli.gd` reads that same table through the first
+script's own parser and pins the words it advertises to the three surfaces that
+decide what the CLI actually runs — `COMMAND_WORDS`, the `match cmd:` arms of
+`_handle`, and `ARG_MAX` — then proves the result at runtime by handing each word
+to `run_line` and asking whether a handler took it.
 Writing a command in one place and not the other fails the gate instead of quietly
 misleading whoever reads it first. The transcript both front ends print is guarded
 too: `tests/test_cli_session.gd` pins what each command returns, and
