@@ -294,6 +294,14 @@ Rules of thumb:
   the range it names is still the one the sentence means. Bare `§n` cross-references
   and bare file names in the rulebook are checked too, so renumbering a section or
   renaming a file cannot leave a dangling pointer behind.
+- **Stage 6 goes falsely red until the rulebook commit lands.** The drift layer
+  (`tools/citecheck.py:271-282`; `drift_problem` at `tools/citecheck.py:626-676`)
+  checks each cite against the code at the newest commit touching `docs/RULES.md`, not
+  the working tree — so after moving code and re-deriving the cites, every cite below
+  the change reads `STALE … the code cited here is now at :N` until `docs/RULES.md` is
+  committed. Judge a band on its merits only after that commit: ignore the `why` lines
+  saying `the code cited here is now at` (the drift layer) — quote and shape checks
+  read the working tree.
 - **First run must import.** On a fresh clone (or after a `rm -rf .godot`) every
   `class_name` reference fails to parse — `GameState`, `Card`, `Deck` are unknown
   identifiers until `godot --headless --editor --quit --path .` has written
