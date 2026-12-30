@@ -152,6 +152,31 @@ func test_an_unreadable_value_refuses_the_whole_file() -> void:
 	assert_eq(int(_ui.seed_spin.value), SHIPPED_SEED, "and the bad seed is not a seed")
 
 
+func test_a_second_boot_reads_the_file_back() -> void:
+	## The half of the promise that a call to `_load_menu_settings()` cannot make: that
+	## it is `_ready()` which reads, so the next run opens on what the last one chose
+	## and nobody had to press anything first. This is also the only check that goes
+	## red if the boot-time read is dropped — with no file, a control that was never
+	## loaded shows exactly the same value as one loaded from an empty file.
+	_ui.players_spin.value = 6
+	_ui.seed_spin.value = 4242
+	_ui.humans_option.select(1)
+	_ui.sound_toggle.button_pressed = true
+	_ui._on_start()  # START is the moment the menu is meant to be written
+	var second = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	second.settings_path = SCRATCH_SETTINGS
+	get_tree().root.add_child(second)  # `_ready()` runs here: that read is the subject
+	assert_eq(int(second.players_spin.value), 6, "a fresh boot reads the seats back")
+	assert_eq(int(second.seed_spin.value), 4242, "and the seed it was given")
+	assert_eq(second.humans_option.selected, 1, "and the humans option")
+	assert_false(second.table_root.visible, "and still shows the menu, not a game")
+	assert_true(second.sound_toggle.button_pressed, "and the remembered switch")
+	assert_false(second.sound.muted, "told to the helper, not just drawn on the control")
+	if is_instance_valid(second.bots_check):
+		second.bots_check.free()  # the retired control is never parented
+	second.free()
+
+
 func test_a_file_that_names_only_some_keys_applies_those() -> void:
 	## The asymmetry the fallback wording has to keep straight: a key the file does not
 	## carry is the only reason a control is left alone, and a key it does carry is
