@@ -33,6 +33,8 @@ const SEED := 42            ## never 0 (0 means "take the clock")
 const SETTLE := 8           ## frames between a state change and its capture
 const TABLE_ROWS := 5       ## top bar, rivals, centre, hand, buttons (main.gd)
 const SHOTS := 5            ## frames this driver must save to call itself done
+const SETTINGS_NAME := "capture_shots_settings.cfg"  ## this driver's own menu file
+const SETTINGS_PATH := "user://" + SETTINGS_NAME
 const OPENING := [9, 8, 7, 6]  ## distinct numbers so the human banks chips, not busts
 ## Cards still in the deck after the human's draws, so a mid-round capture reads
 ## like a live game (a "Deck: N" that is not 0, and a bust risk under 100%). The
@@ -53,6 +55,17 @@ func _initialize() -> void:
 	if env != "":
 		_out = env
 	DirAccess.make_dir_recursive_absolute(_out)
+	# The menu keeps its settings between runs (`docs/RULES.md §12.1`) and this driver
+	# presses START, so point it at a file of its own: the shots must not depend on
+	# whatever the player left in `user://overdraw.cfg`, and a capture run must not
+	# overwrite that file. Gone on the way in, so the first frame is a first run.
+	_remove_settings()
+
+
+func _remove_settings() -> void:
+	var dir := DirAccess.open("user://")
+	if dir != null and dir.file_exists(SETTINGS_NAME):
+		dir.remove(SETTINGS_NAME)
 
 
 func _process(_delta: float) -> bool:
@@ -60,6 +73,8 @@ func _process(_delta: float) -> bool:
 	if _ui == null:
 		# Boot the real main scene; _ready() builds menu + table on the next frames.
 		_ui = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+		# Before `add_child`, because `_ready()` is where the UI reads its settings.
+		_ui.settings_path = SETTINGS_PATH
 		root.add_child(_ui)
 		_wait = SETTLE
 		return false
@@ -251,6 +266,7 @@ func _grab(shot_name: String) -> void:
 
 
 func _finish() -> void:
+	_remove_settings()  # leave no driver scratch file in the user's directory
 	if _failed or _saved < SHOTS:
 		printerr("SHOTS_FAIL: saved %d of %d shot(s), failed=%s" % [_saved, SHOTS, _failed])
 		quit(1)

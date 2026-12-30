@@ -29,6 +29,13 @@ const SEATS := 3
 const SEED := 42      ## never 0: 0 means "take the clock"
 const HOTSEAT_SEATS := 2    ## a table of nothing but humans: pure pass-and-play
 const HOTSEAT_HUMANS := 2   ## humans sharing the device on every hotseat table here
+## The menu's remembered settings normally live in `user://overdraw.cfg`. This run
+## uses a scratch file of its own, cleared before the scene is built, so it neither
+## reads nor overwrites what the player left behind — and so the "a first run shows
+## today's defaults" checks below are about the UI and not about this machine.
+const SCRATCH_NAME := "ui_smoke_settings.cfg"  ## the same file, for DirAccess calls
+const SCRATCH_SETTINGS := "user://" + SCRATCH_NAME
+const DEFAULT_PLAYERS := 3  ## the seat count `main.gd` builds its spinner with
 
 var _ui = null
 var _frames := 0
@@ -38,9 +45,12 @@ var _checks := 0
 
 
 func _initialize() -> void:
+	_remove_scratch_settings()
 	# Untyped on purpose: the members live in scripts/ui/main.gd, which has no
 	# class_name, so a `Control` type would make every access an unsafe lookup.
 	_ui = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	# Before `add_child`, because `_ready()` is where the UI reads the file.
+	_ui.settings_path = SCRATCH_SETTINGS
 	root.add_child(_ui)
 
 
@@ -71,16 +81,23 @@ func _drive() -> void:
 	# in the shipped web build (issue #20). `tests/test_ui_picking.gd` clicks for real.
 	_check(ui.menu.visible and not ui.table_root.visible,
 		"the menu is what the player first sees, and it is not covered")
+	_first_run_menu(ui)
 	_how_to_play(ui)
+	_menu_keys(ui)
 	_start(ui)
 	_round_with_hit(ui)
 	_round_with_stay(ui)
 	_anchor_on_a_stacked_deck(ui)
 	_squall_then_drop(ui)
+	_table_keys(ui)
 	# Before `_sound_cues`, which unmutes the sound helper for the rest of the run:
 	# the hotseat steps fire real transitions and must not start opening a device.
 	_hotseat_steps(ui)
+	_gate_keys(ui)
 	_sound_cues(ui)
+	# Last, because it unmutes the helper (a remembered "sound on" does that) and
+	# leaves the menu controls on the values it wrote to the scratch file.
+	_settings_roundtrip(ui)
 	_check(ui.state.log.size() > 0, "the engine log grew")
 	_check(ui.last_log_index > 0, "the UI log panel synced with the engine log")
 
@@ -235,6 +252,337 @@ func _squall_then_drop(ui) -> void:
 	# engine's exhausted-deck branch through the bot handler.
 	_play_out_round(ui, "the Squall-drop round")
 	_check(ui.message_label.text != "", "the message line was written")
+
+
+# ---------------------------------------------------------------- first run
+
+func _first_run_menu(ui) -> void:
+	## With no settings file to read, the menu this run sees is the menu a first run
+	## shows, and it has to be the one the UI has always shipped with: 3 seats, one
+	## human, seed 0, sound off. The persistence layer is only allowed to change
+	## those numbers from the second run onwards, so this is the check that says so —
+	## and it can only be made here, where the driver controls the path
+	## (`SCRATCH_SETTINGS`, removed in `_initialize`) and no earlier step has pressed
+	## START to write a file.
+	_check(ui.settings_path == SCRATCH_SETTINGS,
+		"the UI is reading the driver's scratch settings path, not the player's file")
+	_check(not FileAccess.file_exists(SCRATCH_SETTINGS),
+		"and there is no file there to read: this is a first run")
+	_check(int(ui.players_spin.value) == DEFAULT_PLAYERS,
+		"a first run seats %d players (got %d)" % [DEFAULT_PLAYERS, ui.players_spin.value])
+	_check(ui.humans_option.selected == 0,
+		"a first run plays with one human against bots (option %d)"
+		% ui.humans_option.selected)
+	_check(int(ui.seed_spin.value) == 0,
+		"a first run seeds from the clock (got %d)" % int(ui.seed_spin.value))
+	_check(not ui.sound_toggle.button_pressed, "a first run has the Sound switch off")
+	_check(not ui.bots_check.button_pressed,
+		"and the retired fill-with-bots switch is still released, as it always was")
+	_check(not FileAccess.file_exists(SCRATCH_SETTINGS),
+		"loading settings writes nothing: only START does")
+
+
+# ---------------------------------------------------------------- keyboard
+
+func _menu_keys(ui) -> void:
+	## The menu's keyboard, pushed as real key events through the Window: Space is not
+	## an action there, a field the player is typing a seed into owns the keyboard, a
+	## press aimed at a focused button belongs to that button, the rules card cannot
+	## be started through, and Enter with nothing focused is START. That last one is
+	## what makes `_start` below start a second game, the reuse `_restart` asserts.
+	_key(KEY_SPACE, 32)
+	_check(ui.state == null, "SPACE on the menu starts no game")
+	_check(ui.menu.visible and not ui.table_root.visible,
+		"and leaves the menu on screen")
+	var field: LineEdit = ui.seed_spin.get_line_edit()
+	# A `SpinBox` is not in the focus chain itself (`focus_mode` NONE: focusing it is
+	# an engine warning), so the field a player types a seed into is its `LineEdit`.
+	field.grab_focus()
+	# The typing case, from both sides. First what the engine does with it: a printable
+	# key carrying its text — what an OS sends, and so what the web build delivers — is
+	# eaten by the field and never reaches the shortcut layer at all. Asserting the
+	# field is what stops this from going green on a layer that simply did not see a
+	# key nobody had to refuse.
+	_key(KEY_SPACE, 32)
+	_check(field.text.contains(" "),
+		"the focused seed field took the Space itself (text '%s')" % field.text)
+	_check(ui.state == null, "SPACE typed into the seed field starts no game")
+	# And what the UI says about a keyboard it does not hold: `_key_is_taken()` is the
+	# guard the shortcut layer asks first, and a control being typed into is its point.
+	_check(ui._key_is_taken(), "the UI reports the focused seed field owns the keyboard")
+	_key(KEY_ENTER, 13)
+	_check(ui.state == null, "ENTER in the seed field is a submitted field, not a START")
+	field.text = ""  # do not leave a half-typed seed behind for the next START
+	# The press aimed at a control: Enter on "How to play" must be that button, and
+	# only that button. A focused, enabled Button fires its own `pressed` and still
+	# leaves the key unhandled (measured on 4.8), so without the focus guard this one
+	# press would answer twice — starting a game behind the player's back while the
+	# rules card opened. This is the check that would go red if `_key_is_taken()`
+	# stopped minding buttons.
+	var rules := _button_by_text(ui.menu, "How to play")
+	_check(rules != null, "the menu has a 'How to play' button to focus")
+	if rules == null:
+		return
+	rules.grab_focus()
+	_check(ui._key_is_taken(), "a focused, live button owns the keyboard")
+	_key(KEY_ENTER, 13)
+	_check(ui.state == null, "ENTER on 'How to play' starts no game")
+	_check(ui.rules_panel.visible and not ui.menu_center.visible,
+		"and it is the button's own press that answered: the rules card is open")
+	ui._hide_rules()
+	# Hiding a focused control releases the focus (measured), which is what keeps the
+	# menu's fields from holding the keyboard once the table is up.
+	_check(not ui._key_is_taken(), "with nothing focused the keys are the UI's to answer")
+	ui._show_rules()
+	_key(KEY_ENTER, 13)
+	_check(ui.state == null, "ENTER with the rules card open starts no game")
+	ui._hide_rules()
+	# The one key the menu does answer for itself. The seed goes back to 0 first, so
+	# this throwaway game is not the one the rest of the drive reads.
+	ui.players_spin.value = SEATS
+	ui.seed_spin.value = 0
+	_key(KEY_ENTER, 13)
+	_check(ui.state != null, "ENTER with nothing focused on the menu is START")
+	_check(not ui.menu.visible and ui.table_root.visible,
+		"and the key put the table on screen")
+
+
+func _table_keys(ui) -> void:
+	## Space and Enter on the table: which action each key is, that a table button can
+	## never be the control holding a key, and that a key with no answer (a bot on the
+	## clock, a key that means nothing here) does nothing at all. The human always gets
+	## the first turn of the round as dealer, so the first press here always has live
+	## HIT and STAY in front of it. `state` is re-read after every restart: START
+	## replaces the game, and an old reference would assert against a deck that is no
+	## longer the one on screen.
+	if not _restart(ui, "the keyboard walk"):
+		return
+	var state = ui.state
+	_check(state.current == HUMAN and not ui.hit_button.disabled
+		and not ui.stay_button.disabled,
+		"the keyboard walk starts on the human's own live turn")
+	# (1) Enter is the one action the table is asking for: bank. A wrong draw cannot
+	# be undone, so the destructive key is deliberately not on Enter.
+	var deck := int(state.deck.size())
+	_key(KEY_ENTER, 13)
+	_check(state.players[HUMAN].banked, "ENTER banked the human's seat")
+	_check(int(state.deck.size()) == deck,
+		"and Enter drew nothing on the way: banking was the whole of it")
+	# (2) Once the round is over the same key is the next round, because that is the
+	# only thing left to ask for.
+	_play_out_round(ui, "the Enter-bank round")
+	if state.phase != GameState.Phase.ROUND_END:
+		_check(false, "the Enter-bank round did not end (phase %s)" % _phase(ui))
+		return
+	_check(ui.next_button.visible and ui.hit_button.disabled and ui.stay_button.disabled,
+		"at ROUND_END the table offers NEXT ROUND and nothing else")
+	_key(KEY_ENTER, 13)
+	_check(state.round_number == 2, "ENTER took the next round")
+	# (3) Space is HIT, and it draws exactly the card that was on the deck.
+	if not _restart(ui, "the SPACE table"):
+		return
+	state = ui.state
+	_force_row(ui, HUMAN, 5)
+	_stack_deck(ui, [12, 11])
+	var held := _cards_in_play(ui)
+	_key(KEY_SPACE, 32)
+	_check(_cards_in_play(ui) == held + 1,
+		"SPACE drew exactly one card (%d faces on the table before, %d after)"
+		% [held, _cards_in_play(ui)])
+	_check(_row_faces(ui, "You") == ["5", "12"],
+		"and it was the card that was on top of the deck (row %s)"
+		% ", ".join(_row_faces(ui, "You")))
+	# (4) The button under the cursor must never be the thing holding these keys. On the
+	# desktop a click leaves that button focused, and a focused button answers Space and
+	# Enter with its own `pressed` (measured on 4.8, and asserted where it is reachable —
+	# the menu's own button — in `_menu_keys`): the player who clicked HIT and then
+	# pressed Enter, meaning to bank, would instead draw a second card. So the table's
+	# four buttons are kept out of the focus chain (`_big_button`). A pushed mouse event
+	# does not reach a laid-out button in a headless run, so the click itself cannot be
+	# reproduced here — but the state it leaves behind can be asked for directly: the
+	# button does not take the focus, and the Enter that follows banks. Take the
+	# focus_mode line away and both checks here go red, the second one on a drawn card.
+	if not _restart(ui, "the clicked-HIT table"):
+		return
+	state = ui.state
+	for b in [ui.hit_button, ui.stay_button, ui.ready_button, ui.next_button]:
+		_check(b.focus_mode == Control.FOCUS_NONE,
+			"'%s' is out of the focus chain, so a click on it leaves no key behind" % b.text)
+	ui.hit_button.grab_focus()
+	_check(not ui._key_is_taken(), "and asking the live HIT for the keyboard does not get it")
+	held = _cards_in_play(ui)
+	deck = int(state.deck.size())
+	_key(KEY_ENTER, 13)
+	_check(state.players[HUMAN].banked and _cards_in_play(ui) == held
+		and int(state.deck.size()) == deck,
+		"so ENTER on that frame banks instead of drawing again (faces %d -> %d, deck %d -> %d)"
+		% [held, _cards_in_play(ui), deck, int(state.deck.size())])
+	# (5) Now move the turn off the human for real: a row of 9 drawing 7 is 16, and the
+	# 12 under it busts it at 28, which hands the table to seat 1, a bot whose timer the
+	# driver never lets fire. HIT goes dead, nothing holds a key, and the layer has
+	# nothing to offer either.
+	if not _restart(ui, "the bot's frame"):
+		return
+	state = ui.state
+	_force_row(ui, HUMAN, 9)
+	_stack_deck(ui, [7, 12])
+	ui._on_hit()
+	_check(ui.hit_button.disabled and state.current != HUMAN,
+		"HIT is disabled while the turn has moved off the human")
+	_check(not ui._key_is_taken(), "and nothing on a bot's frame owns the keyboard")
+	deck = int(state.deck.size())
+	_key(KEY_SPACE, 32)
+	_key(KEY_ENTER, 13)
+	_check(int(state.deck.size()) == deck,
+		"SPACE and Enter draw nothing while a bot is on the clock")
+	# (6) A key that is bound to nothing here.
+	_key(KEY_A, 97)
+	_check(int(state.deck.size()) == deck, "an unbound key is not an action either")
+
+
+
+func _gate_keys(ui) -> void:
+	## The keyboard against the pass-device gate — the one place a shortcut could
+	## have become a way around `docs/RULES.md` §9 instead of another route to the
+	## same handlers. So both halves are asserted: a gated frame does not act for the
+	## next player even when its button is forced live, and Enter on that frame is the
+	## READY press the screen is asking for.
+	if not _start_hotseat(ui, HOTSEAT_SEATS, HOTSEAT_HUMANS, "the keyboard gate walk"):
+		return
+	var state = ui.state
+	var deck := int(state.deck.size())
+	var logged := int(state.log.size())
+	_check(ui._gate_on() and ui.hit_button.disabled and ui.stay_button.disabled,
+		"the walk starts behind the gate, both turn buttons dead")
+	_key(KEY_SPACE, 32)
+	_check(int(state.deck.size()) == deck and int(state.log.size()) == logged,
+		"SPACE on a gated frame draws nothing and logs nothing")
+	# The stronger question: does the key go through the handler, or around it? With
+	# the button forced live, only `_on_hit`'s own gate test stands between a stray
+	# Space and the next player's hand.
+	ui.hit_button.disabled = false
+	_key(KEY_SPACE, 32)
+	_check(int(state.deck.size()) == deck and int(state.log.size()) == logged
+		and not state.players[state.current].banked and ui._gate_on(),
+		"SPACE stays inert while the gate is up even with HIT forced live: it reached "
+		+ "_on_hit, guard and all, instead of the engine")
+	_key(KEY_ENTER, 13)
+	_check(not ui._gate_on() and ui.shown_seat == state.current,
+		"ENTER on a gated frame is the READY press the screen is asking for")
+	_check(int(state.deck.size()) == deck and int(state.log.size()) == logged,
+		"and letting the next player through is not an action for them: still no draw")
+	# The gate is down now, so the same key is the turn's own accept again.
+	_key(KEY_ENTER, 13)
+	_check(state.players[HUMAN].banked,
+		"with the gate down, ENTER is the table's accept again (banked %s)"
+		% state.players[HUMAN].banked)
+	# Back to the single-human menu the rest of the drive expects (the same reset
+	# `_hotseat_steps` does at its end).
+	ui.bots_check.set_pressed_no_signal(true)
+	ui.humans_option.select(0)
+	ui.players_spin.value = SEATS
+
+
+# ---------------------------------------------------------------- settings
+
+
+func _settings_roundtrip(ui) -> void:
+	## The menu remembering itself, through a real file on the driver's scratch path:
+	## START writes what the controls show, and reading the file back puts those
+	## values in the controls. Then the three ways a file can fail to be a settings
+	## file — corrupt, or holding a value of the wrong type or the wrong range — each
+	## leave the menu alone. None of them may print an engine error, and that half is
+	## not asserted here but by the gate itself: `tools/check.sh` stage 5 greps this
+	## run's stderr, so a corrupt file that reached `ConfigFile.parse` would fail the
+	## build at this step instead of in the player's window.
+	if FileAccess.file_exists(SCRATCH_SETTINGS):
+		_remove_scratch_settings()
+	ui.players_spin.value = 5
+	ui.humans_option.select(2)
+	ui.seed_spin.value = 777
+	ui.sound_toggle.button_pressed = true  # as a press does: it unmutes the helper
+	ui._on_start()
+	_check(FileAccess.file_exists(SCRATCH_SETTINGS),
+		"START wrote the settings file it reads back")
+	var saved := ConfigFile.new()
+	_check(saved.load(SCRATCH_SETTINGS) == OK, "and what it wrote is readable")
+	_check(int(saved.get_value("menu", "players", 0)) == 5,
+		"the seat count was remembered (got %s)" % saved.get_value("menu", "players", 0))
+	_check(int(saved.get_value("menu", "humans", 0)) == 3,
+		"the human count was remembered (got %s)" % saved.get_value("menu", "humans", 0))
+	_check(int(saved.get_value("menu", "seed", 0)) == 777,
+		"the seed was remembered (got %s)" % saved.get_value("menu", "seed", 0))
+	_check(bool(saved.get_value("menu", "sound", false)),
+		"the Sound switch was remembered (got %s)" % saved.get_value("menu", "sound", false))
+	var keys: Array[String] = []
+	for k in saved.get_section_keys("menu"):
+		keys.append(str(k))
+	keys.sort()
+	_check(",".join(keys) == "humans,players,seed,sound",
+		"and nothing else is in the file: no game state, only the menu (keys %s)"
+		% ", ".join(keys))
+	# Put the shipped defaults back by hand, then let the UI read what it wrote: the
+	# values have to come from the file, not from where they started.
+	_set_menu_defaults(ui)
+	ui._load_menu_settings()
+	_check(int(ui.players_spin.value) == 5 and ui.humans_option.selected == 2
+		and int(ui.seed_spin.value) == 777 and ui.sound_toggle.button_pressed,
+		"loading put every remembered value back in its control (players %d, humans %d, "
+		% [ui.players_spin.value, ui.humans_option.selected]
+		+ "seed %d, sound %s)" % [int(ui.seed_spin.value), ui.sound_toggle.button_pressed])
+	_check(not ui.sound.muted,
+		"and the remembered Sound switch reached the helper it belongs to")
+	# A file that is not a file: never parsed, so it prints no engine error, and it
+	# changes nothing.
+	_set_menu_defaults(ui)
+	_write_settings("not a settings file at all {{{ \"unterminated")
+	ui._load_menu_settings()
+	_check(_menu_defaults_as_shown(ui),
+		"a corrupt settings file leaves the menu on the values it had")
+	# A file of the right shape with one value typed by hand that the parser cannot
+	# read. This is the case the shape check exists for: `ConfigFile.load` prints
+	# `ERROR: ConfigFile parse error ...` for a bare `seed=nine`, and a settings file
+	# must not be able to fail a build, let alone the player's window. The whole file is
+	# treated as one not-being-ours, so even its readable keys are left alone.
+	_set_menu_defaults(ui)
+	ui.players_spin.value = 6
+	_write_settings("; Engine configuration file.\n[menu]\n\nplayers=7\nseed=nine\n")
+	ui._load_menu_settings()
+	_check(int(ui.players_spin.value) == 6,
+		"an unreadable value refuses the whole file, not just its key (got %d)"
+		% int(ui.players_spin.value))
+	_check(int(ui.seed_spin.value) == 0, "and the unparseable seed is not applied either")
+	# A file of the right shape whose values are unusable in other ways: out of range
+	# clamps to what the control allows, and a value of the wrong type is no value.
+	_set_menu_defaults(ui)
+	_write_settings("; Engine configuration file.\n[menu]\n\nplayers=99\nhumans=42\n"
+		+ "seed=\"abc\"\nsound=\"yes\"\n")
+	ui._load_menu_settings()
+	_check(int(ui.players_spin.value) == 8,
+		"a remembered seat count clamps to the seat limit (got %d)"
+		% int(ui.players_spin.value))
+	_check(ui.humans_option.selected == 3,
+		"a remembered human count clamps to the last option (got %d)"
+		% ui.humans_option.selected)
+	_check(int(ui.seed_spin.value) == 0,
+		"a seed of the wrong type is not a seed (got %d)" % int(ui.seed_spin.value))
+	_check(not ui.sound_toggle.button_pressed,
+		"a Sound value of the wrong type is not a switch")
+	# And the file being gone is not an error either: that is the first run again.
+	_remove_scratch_settings()
+	ui.players_spin.value = 6
+	ui._load_menu_settings()
+	_check(int(ui.players_spin.value) == 6,
+		"an absent file changes nothing the player had set (got %d)"
+		% int(ui.players_spin.value))
+	_check(not FileAccess.file_exists(SCRATCH_SETTINGS),
+		"and reading a missing file does not create one")
+	# Leave the run the way the steps above expect it: muted, and on the table the
+	# drive has been playing all along.
+	_set_menu_defaults(ui)
+	ui.bots_check.set_pressed_no_signal(true)
+	ui._on_start()
+	_remove_scratch_settings()
 
 
 # ---------------------------------------------------------------- hotseat
@@ -846,6 +1194,86 @@ func _card_names(cards) -> Array[String]:
 	for c in cards:
 		names.append(c.display_name())
 	return names
+
+
+# ---------------------------------------------------------------- key injection
+
+
+func _key(keycode: int, unicode: int) -> void:
+	## Push a real key press and release into the Window, the way an OS delivers them.
+	## `push_input` is the path the engine's own focus handling runs on, so the focused
+	## control gets the same first refusal on the event that a player's press gives it,
+	## and only what that leaves behind reaches the shortcut layer in `main.gd`. Calling
+	## the handlers instead, as the rest of this driver does, would assert the routing
+	## without ever testing the keyboard. `unicode` is the text a printable key carries
+	## (0 for Enter, which carries none).
+	var press := InputEventKey.new()
+	press.keycode = keycode
+	press.physical_keycode = keycode
+	press.unicode = unicode
+	press.pressed = true
+	root.push_input(press)
+	var release := InputEventKey.new()
+	release.keycode = keycode
+	release.physical_keycode = keycode
+	release.pressed = false
+	root.push_input(release)
+
+
+func _button_by_text(node: Node, text: String) -> Button:
+	## The first Button under `node` labelled `text`, or null. `main.gd` builds the menu
+	## in code without naming its controls, so the label is how the driver reaches the
+	## one the player reads.
+	for child in node.get_children():
+		var b := child as Button
+		if b != null and b.text == text:
+			return b
+		var found := _button_by_text(child, text)
+		if found != null:
+			return found
+	return null
+
+
+# ---------------------------------------------------------------- settings fixtures
+
+
+func _remove_scratch_settings() -> void:
+	## Leave no settings file behind, which is the state a first run starts from. Called
+	## before the scene is built (so `_ready()` sees a missing file) and again at the end
+	## of the run. The player's own `user://overdraw.cfg` is never read or written.
+	var dir := DirAccess.open("user://")
+	if dir != null and dir.file_exists(SCRATCH_NAME):
+		var err := dir.remove(SCRATCH_NAME)
+		_check(err == OK, "the driver could remove its scratch settings file (%d)" % err)
+
+
+func _write_settings(text: String) -> void:
+	## Put a file at the scratch path without the UI's help. That is the only way to hand
+	## it contents a player's disk might really hold: a half-written file, or one someone
+	## opened in an editor and typed into.
+	var f := FileAccess.open(SCRATCH_SETTINGS, FileAccess.WRITE)
+	_check(f != null, "the driver could write the scratch settings file")
+	if f != null:
+		f.store_string(text)
+		f.close()
+
+
+func _set_menu_defaults(ui) -> void:
+	## The values a first run shows, put back by hand. A settings check needs the controls
+	## to be somewhere other than where a test file points, so that a value arriving in
+	## one of them can only have come from the file.
+	ui.players_spin.value = DEFAULT_PLAYERS
+	ui.humans_option.select(0)
+	ui.seed_spin.value = 0
+	ui.sound_toggle.button_pressed = false
+
+
+func _menu_defaults_as_shown(ui) -> bool:
+	## True when the four menu controls show the shipped defaults, none of them moved by
+	## whatever was just read.
+	return int(ui.players_spin.value) == DEFAULT_PLAYERS \
+		and ui.humans_option.selected == 0 and int(ui.seed_spin.value) == 0 \
+		and not ui.sound_toggle.button_pressed
 
 
 func _check(ok: bool, what: String) -> void:

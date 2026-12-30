@@ -103,8 +103,20 @@ godot --path .          # or open project.godot in the editor and press F5
 
 Pick the number of seats (2–8), how many of them are humans sharing this device
 (1 = you against bots, which is the default), set a seed (0 = random) and press
-**START**. Bots play themselves with a short delay so turns stay readable; "How
-to play" opens the rules as a card on the menu, and **Close** puts the menu back.
+**START** — or press Enter, which is START while the menu is showing. Bots play
+themselves with a short delay so turns stay readable; "How to play" opens the rules as
+a card on the menu, and **Close** puts the menu back. Those four menu choices are kept
+for the next run, in `user://overdraw.cfg` (Godot's per-user data folder: on Linux
+`~/.local/share/godot/app_userdata/Overdraw/`). Delete that file to start over from the
+defaults; a file that is missing or unreadable uses them by itself.
+
+At the table, **Space draws** (HIT) and **Enter** does the one thing the screen is
+asking for — READY at a hand-off, NEXT ROUND at the end of a round, otherwise bank
+(STAY). Both keys call the same handlers the buttons are wired to, so a turn that is
+not yours is not yours by keyboard either. No table button holds a key, so Enter after
+clicking HIT still means bank rather than "draw again", and a press aimed at the field
+you are typing a seed into stays with that field.
+
 Local hotseat (pass-and-play) for 2-4 players: the table shows only the hand of
 the player whose turn it is and asks for a READY press every time the device
 changes hands; while that hand-off is up, the event log and status line hide the
@@ -333,7 +345,8 @@ failure. Use `GODOT=/path/to/godot tools/check.sh` when the binary is not on
 
 The GUI steps still earn their place: GUT covers `scripts/core` and drives the UI
 too (`tests/test_hotseat_ui.gd` pins the seat naming, `tests/test_ui_picking.gd`
-clicks the real scene), but only stages 4 and 5 boot `scenes/main.tscn` the way
+clicks the real scene, `tests/test_ui_settings.gd` the menu's remembered settings),
+but only stages 4 and 5 boot `scenes/main.tscn` the way
 the engine does, in a process that runs the whole frame loop. Godot exits **0**
 even when a script threw at runtime, so those steps also fail on any `ERROR:`,
 `SCRIPT ERROR` or `Parse Error` line on stderr — except the engine's own

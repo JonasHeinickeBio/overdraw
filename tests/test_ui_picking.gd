@@ -22,6 +22,13 @@ extends GutTest
 const VIEWPORT := Vector2(1280, 720)  ## the window size from project.godot
 const SEATS := 3
 const SEED := 42
+const SETTINGS_NAME := "ui_picking_settings.cfg"  ## this suite's own menu file
+const SETTINGS_PATH := "user://" + SETTINGS_NAME
+# These tests click START, which is what writes the menu's settings
+# (`docs/RULES.md §12.1`). Pointing them here rather than at `user://overdraw.cfg`
+# keeps a test run out of the player's file, and keeps the player's file out of a
+# test: a remembered `humans=2` would open the pass-device gate between the click on
+# HIT below and the card it is meant to draw.
 
 var _ui
 var _old_size := Vector2.ZERO
@@ -33,6 +40,12 @@ func before_each() -> void:
 	_old_size = get_tree().root.size
 	get_tree().root.size = VIEWPORT
 	_ui = (load("res://scenes/main.tscn") as PackedScene).instantiate()
+	# The menu now keeps its settings between runs and these tests press START, so
+	# each one gets a file of its own, removed first: no test may read what an
+	# earlier one wrote, and none may touch the player's `user://overdraw.cfg`.
+	# Injected before `add_child` because `_ready()` is where the UI reads it.
+	_remove_settings()
+	_ui.settings_path = SETTINGS_PATH
 	get_tree().root.add_child(_ui)
 
 
@@ -42,10 +55,17 @@ func after_each() -> void:
 	# `bots_check` is freed first because it is a Node that main.gd deliberately
 	# never parents (the retired Humans switch), so nothing else would free it and
 	# each test here would report one orphan.
+	_remove_settings()
 	if is_instance_valid(_ui.bots_check):
 		_ui.bots_check.free()
 	_ui.free()
 	get_tree().root.size = _old_size
+
+
+func _remove_settings() -> void:
+	var dir := DirAccess.open("user://")
+	if dir != null and dir.file_exists(SETTINGS_NAME):
+		dir.remove(SETTINGS_NAME)
 
 
 func test_the_headless_window_is_clickable() -> void:
