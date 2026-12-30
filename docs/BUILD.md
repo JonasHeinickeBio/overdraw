@@ -118,7 +118,7 @@ The exported page is the thread-free variant iff
 `grep 'GODOT_THREADS_ENABLED = false' index.html` matches — which is one of the
 things the CI smoke test asserts.
 
-**What the CI smoke tests check.** Two gates, both against the shipped zip. The
+**What the CI smoke tests check.** Four gates, all against the shipped zip. The
 byte-level one: the checksum verifies side by side, the four files exist and are
 non-empty, `index.wasm` starts with the wasm magic bytes `00 61 73 6d`,
 `index.html` is the thread-free shell, and all four answer `200` when the
@@ -141,6 +141,23 @@ diffs the frames: clicking START must swap the menu for the table, and clicking
 empty menu space must change nothing (hovering START is reported as evidence that
 the point is over a control, not gated on).
 
+The two phone gates, added in PR #57, read the same zip at a handset's size: a
+build that boots and answers the mouse at 1280x720 can still be unusable on a
+phone, and nothing else in the job would notice. `Check the phone
+contract in the packaged artifact` unzips the shipped `index.html` — "the FINAL
+artifact, not the file the patcher just inspected" — and greps it for the meta/CSS
+the shell patch writes: exactly one viewport meta locked to `width=device-width`,
+`viewport-fit=cover` and `user-scalable=no`, one `overdraw-mobile` marker, and the
+thread-free config line. This is the gate that catches an unpatched page. `Smoke
+test web build in a phone-emulated browser` then lays that page out in real Chrome
+at 390x844 with touch, and asserts the canvas fills the viewport and that a
+synthesized touch tap on START moves the UI where a tap on empty space does not.
+What neither phone gate can see is pinch-zoom and the notch: "headless Chromium's
+mobile emulation cannot pinch-zoom a page and reports zero safe-area insets", so
+pinch and safe-area behaviour rests on the meta/CSS contract the grep gate
+enforces (its geometry measured by hand, README "On a phone") plus optional
+on-device checks — a stated gap, not a faked pass.
+
 **Clicking used to be broken, and is now gated.**
 [#20](https://github.com/JonasHeinickeBio/overdraw/issues/20) swallowed every
 mouse event in the web build (and, sharing the picking code, the windowed one):
@@ -161,9 +178,9 @@ Chrome step above.
 **▶ <https://jonasheinickebio.github.io/overdraw/>** — the same web build the
 Release assets carry, deployed by the `deploy` job of
 `.github/workflows/release.yml` on every `v*` tag. It runs with `needs: export`,
-so a build reaches that URL only after both smoke gates above are green, and it
-ships the downloaded zip (checksum re-verified, root-flat unzip) rather than a
-second export.
+so a build reaches that URL only after all four web smoke gates above are green,
+and it ships the downloaded zip (checksum re-verified, root-flat unzip) rather
+than a second export.
 
 The site is configured with `build_type: workflow`: the artifact
 `actions/upload-pages-artifact` uploads *is* the source, so no branch is ever
