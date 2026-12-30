@@ -203,8 +203,9 @@ fresh `git archive` copy of the project driven by that engine's official linux
 x86_64 editor build: `tools/check.sh` (import → parse-check → GUT → headless boot
 → headless UI drive) plus the one-shot CLI (`cmd new 0 3 7`, `cmd sim 10 3 7`,
 `json` / `jsonl` spot-checks). Every row below is a **full `tools/check.sh` exit
-0** — the whole gate, not a hand-picked step. The spike ran every row on the then
-vendored GUT 9.4.0 and changed no project files. It has since been acted on: as of
+0** — the whole gate, not a hand-picked step. The spike ran the six stable rows on
+the then vendored GUT 9.4.0 and changed no project files; the 4.9-dev1 row is a
+separate probe, run on the current GUT 9.7.1. It has since been acted on: as of
 **v0.2.0 (2026-12-30)** the project pins **Godot 4.8-stable + GUT 9.7.1**
 (`project.godot`, `ci.yml` and `release.yml` all moved together).
 

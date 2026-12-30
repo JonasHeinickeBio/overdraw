@@ -15,6 +15,20 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
 
+### Documentation
+
+- The release workflow's two phone-gate comments and one touch-gate failure string
+  cited `issue #51`, but there is no such issue — #51 is a merged pull request for
+  the citation gate, unrelated to phones. The phone-usable web shell is PR #54 (the
+  work these gates guard) and the desktop-clicks history is issue #20 (closed by
+  PR #27). Corrected the three `#51` references to PR #54. Comment- and wording-only:
+  no step, YAML key or check changed, and the four correct `#20` references are
+  untouched. Separately, `docs/BUILD.md`'s tested-versions intro still said the spike
+  ran *every* row on the then-vendored GUT 9.4.0 even though the 4.9-dev1 row (added
+  under PR #55) is a probe on the current GUT 9.7.1; scoped that sentence to the
+  spike's six stable rows and flagged the 4.9-dev1 row as a separate probe, so the
+  intro no longer contradicts the row it sits above. (#64)
+
 ## [0.2.2] - 2026-12-30
 
 Tag `v0.2.2`; PRs #51–#62. Shipped as `overdraw.x86_64` and
