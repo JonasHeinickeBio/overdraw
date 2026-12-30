@@ -2339,25 +2339,27 @@ jobs:
             echo "FAIL: notes: no '## [$ver]' section in CHANGELOG.md"
             exit 1
           fi
-          header="$RUNNER_TEMP/release-notes.md"
+          notes="$RUNNER_TEMP/release-notes.md"
           {
             printf 'Download: **Linux** `overdraw.x86_64` · **Windows** `overdraw.exe` (run `overdraw.console.exe` for CLI output) · **browser** `overdraw-web.zip`, each with a `.sha256` sidecar. Newest release, version-free: https://github.com/%s/releases/latest/download/overdraw.x86_64 · /overdraw.exe · /overdraw-web.zip — how to run each one is in docs/BUILD.md.\n\n' \
               "$GITHUB_REPOSITORY"
-            printf 'These notes are the `## [%s]` section of CHANGELOG.md at this tag, unedited.\n\n' "$ver"
+            if [ "$live" = yes ]; then
+              printf 'These notes are the `## [%s]` section of CHANGELOG.md at this tag, unedited.\n\n' "$ver"
+            fi
             cat "$block"
             printf '\n\n---\n\n'
             cat "$RUNNER_TEMP/asset-usage.md"
-          } > "$header"
+          } > "$notes"
           printf 'notes: %s bytes from CHANGELOG.md section [%s] (%s lines)\n' \
-            "$(wc -c < "$header" | tr -d ' ')" "$ver" "$(wc -l < "$header" | tr -d ' ')"
-          head -6 "$header"
+            "$(wc -c < "$notes" | tr -d ' ')" "$ver" "$(wc -l < "$notes" | tr -d ' ')"
+          head -6 "$notes"
           if [ "$live" != yes ]; then
             echo "notes: dry pass only — this run has no release to edit"
             exit 0
           fi
           # Never let the prose break a shipped release: a failed edit here leaves the
           # create step's body in place, which is still accurate, just not specific.
-          if ! gh release edit "$tag" --notes-file "$header"; then
+          if ! gh release edit "$tag" --notes-file "$notes"; then
             echo "::warning::release notes: gh release edit failed for $tag — keeping the default body"
             exit 0
           fi
