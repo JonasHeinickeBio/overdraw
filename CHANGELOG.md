@@ -15,6 +15,19 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
 
+### Documentation
+
+- Re-captured all five README screenshots from the current build, so the set shares one
+  render environment. The capture box no longer renders the way it did when the set was
+  shot, and refreshing only the frames that show new work would leave the README mixing
+  two renderings of the same screens. The menu is the one shot that does show new work:
+  it now carries the **Sound** row #72 shipped with, and START sits below it. The other
+  four re-render the scenes their captions already describe — the mid-round table, the
+  Anchor target prompt, the win line over the final scoreboard, and the two-human
+  pass-device gate. Captured with `scripts/tools/capture_shots.gd` under Xvfb, pointed at
+  the driver's own settings file so the player's remembered menu stays untouched. Images
+  only: no code, no caption changed. (#75)
+
 ## [0.2.4] - 2026-12-30
 
 Tag `v0.2.4`; PRs #72–#73. Shipped as `overdraw.x86_64` and
