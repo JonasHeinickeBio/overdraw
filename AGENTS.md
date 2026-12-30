@@ -24,11 +24,13 @@ godot --headless --editor --quit --path .   # imports the project, generates the
 Then:
 
 ```bash
-tools/check.sh                # THE gate: import + parse + GUT + headless GUI smoke.
+tools/check.sh                # THE gate: import, parse, GUT, GUI boot, GUI drive,
+                              #            RULES.md citations.
 godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
   -gdir=res://tests -ginclude_subdirs -gexit       # tests only
 godot --headless --path . --quit-after 20          # GUI boot smoke (20 frames)
 godot --headless --path . -s res://scripts/tools/ui_smoke.gd  # UI drive smoke
+python3 tools/citecheck.py -v # RULES.md citations only, with how each one was checked
 godot --path .                # run the GUI (or open project.godot, press F5)
 ./overdraw                    # run the headless CLI (reads commands from stdin)
 ./overdraw cmd "new 1 2 42" "status" "hit" "stay"  # one-shot CLI (quoting optional)
@@ -82,7 +84,9 @@ scripts/tools/  dev/gate helpers, not gameplay code (ui_smoke.gd drives the UI
                   headlessly; capture_shots.gd re-renders the README screenshots,
                   which needs a display — see Common Pitfalls)
 tests/          GUT test scripts
-tools/check.sh  the quality gate (import, parse, GUT, headless GUI smoke)
+tools/check.sh  the quality gate (import, parse, GUT, GUI boot, GUI drive, cites)
+tools/citecheck.py
+              stage 6: re-verifies every docs/RULES.md `file:line` against the code
 overdraw        bash wrapper around `godot --headless -s res://scripts/cli/cli.gd --`
 ```
 
@@ -120,10 +124,11 @@ frontends read public state (`players`, `phase`, `current`, `deck`, `log`,
 
 ## Testing
 
-Gate: `tools/check.sh` — five stages, non-zero on the first failure:
+Gate: `tools/check.sh` — six stages, non-zero on the first failure:
 `import` → `--check-only` per `.gd` file → GUT → **headless GUI boot**
 (`--headless --quit-after 20`, the real main scene) → **headless UI drive**
-(`-s res://scripts/tools/ui_smoke.gd`).
+(`-s res://scripts/tools/ui_smoke.gd`) → **rulebook citations**
+(`python3 tools/citecheck.py`, stdlib only, no engine).
 
 GUT no longer stops at `scripts/core`: `tests/test_hotseat_ui.gd` preloads
 `scripts/ui/main.gd` and pins its static seat functions, and
@@ -133,8 +138,9 @@ main scene as the engine's own `main_scene`, and drive the whole handler
 sequence in one process, which no GUT script does.
 
 No stage can trust the exit code alone: Godot exits **0** even when a script threw
-at runtime (measured on 4.3.stable and 4.8.stable). So stages 3, 4 and 5 all gate
-on the run's output and all run under `timeout` (a script error that skips a
+at runtime (measured on 4.3.stable and 4.8.stable). So stages 3 to 6 all gate on
+the run's output (stage 6 requires its `PASS:` line, not just a zero), and 3, 4
+and 5 run under `timeout` (a script error that skips a
 SceneTree script's `quit()` leaves the engine running forever; a newer GUT on an
 older engine does not even fail fast — it hangs). Stage 3 tees the GUT run to a log
 and fails on any `SCRIPT ERROR`, `USER ERROR` or `Parse Error` line except two
@@ -158,6 +164,22 @@ data, fonts). They come from the headless teardown, not from Overdraw, so the
 gate filters that single line shape and nothing else, and prints how many it
 filtered. `WARNING: … leaked` lines are not gated at all. To see what a run
 really printed, run the stage by hand (see Quick Start).
+
+Stage 6 is the only gate that reads documentation, and the only one that needs
+Python (any `python3` on PATH; no package, no venv, nothing to install). A
+`docs/RULES.md` citation claims what the code at those lines says, so the stage
+checks content, never arithmetic: the range has to resolve and delimit real code;
+the symbol or fragment the rulebook quotes next to it has to be there; and the
+bytes the range held at the last revision the rulebook was re-derived at have to
+still be there. Each of those catches what the others cannot — a wrong number
+edited in by hand is caught by the quote, a file that gained lines above a cite is
+caught by the drift, and a range left straddling a blank line is caught by the
+shape check. `--baseline N` exists to account for a broken cite that cannot be
+fixed in the rulebook, and it refuses to run unless `N` equals the number of cites
+listed in `BASELINE_EXCEPTIONS` in the script, so an exception has to be a
+reviewed line of code, not a flag. On a shallow checkout (CI's `actions/checkout`
+default) the drift half has no history to compare against, announces itself off,
+and the other three checks are what runs.
 
 `scripts/tools/ui_smoke.gd` presses the buttons for you: START (and the seat
 names it produces), the menu's "How to play" rules card, HIT, STAY, NEXT ROUND, an
@@ -246,6 +268,17 @@ Rules of thumb:
 
 ## Common Pitfalls
 
+- **Moving lines breaks the rulebook, silently.** Every `file:line` in
+  `docs/RULES.md` is a claim about the code at that range, and inserting or
+  deleting a line in a cited file breaks it while every test still passes —
+  nothing else in the gate reads the rulebook. Re-derive the affected citations in
+  the same PR that moved the code: run `python3 tools/citecheck.py -v` (stage 6
+  does it too), open each STALE line it reports, and fix the range to where the
+  content actually is now, not by adding the offset — the report's own
+  "is now at :N-M" is the answer, and the quote next to the cite tells you whether
+  the range it names is still the one the sentence means. Bare `§n` cross-references
+  and bare file names in the rulebook are checked too, so renumbering a section or
+  renaming a file cannot leave a dangling pointer behind.
 - **First run must import.** On a fresh clone (or after a `rm -rf .godot`) every
   `class_name` reference fails to parse — `GameState`, `Card`, `Deck` are unknown
   identifiers until `godot --headless --editor --quit --path .` has written
@@ -409,9 +442,19 @@ Rules of thumb:
 
 - **README.md** — user-facing: rules, how to run, CLI reference.
 - **docs/RULES.md** — the full rulebook: every edge case and worked example, cited
-  to `file:line` in `scripts/core`. It outranks the README's short summary wherever
-  the wording differs, so link it instead of restating it — and update it with any
-  rule change.
+  to `file:line` in `scripts/core` (plus `scripts/cli/cli_session.gd` and
+  `scripts/ui/main.gd` where a limit lives in a frontend). It outranks the README's
+  short summary wherever the wording differs, so link it instead of restating it —
+  and update it with any rule change. Cite the **content**, in the form the
+  rulebook's own sentence can be read against it: quote the symbol or the line you
+  point at, because `tools/citecheck.py` uses exactly that to verify the range, and
+  a cite with nothing quoted next to it is verified only against drift. Any range
+  you add has to open and close on real code (not a blank line, not halfway down a
+  comment block), and after moving code in a cited file, re-derive the cites in the
+  same PR — stage 6 fails otherwise. Prefer a section cross-reference (`§4.3`) or a
+  symbol name over a bare line range when the rule, not the code, is the point;
+  nothing outside this repository may be cited in `file:line` form, since the
+  checker can only resolve what is in the tree.
 - **docs/BUILD.md** — how to build an exported binary (the export presets are
   generated, never committed).
 - **docs/images/** — the README screenshots. `.gdignore` keeps them out of the
@@ -439,8 +482,9 @@ headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
 READY gate), a GUT suite (current counts: README's Testing section, or run
 `tools/check.sh` — stage 3 prints the live count, and it grows with
-every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
-`scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
+every PR), a GDScript parse gate, a headless GUI smoke (`tools/check.sh` +
+`scripts/tools/ui_smoke.gd`) and a citation gate for the rulebook
+(`tools/citecheck.py`, stage 6), GitHub Actions CI (`.github/workflows/ci.yml`, also
 runnable by hand via `workflow_dispatch`), a tagged release workflow exporting both
 a Linux x86_64 binary and a WebAssembly build (`.github/workflows/release.yml`):
 `v0.1.0` shipped the Linux binary, `v0.1.1` added the Web build, `v0.1.2` fixed

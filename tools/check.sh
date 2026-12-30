@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Overdraw quality gate — the one command that answers "is this green?".
 #
-# No Python lives in this repo, so the usual ruff / mypy / pytest gates do not
-# apply. Their Godot equivalents, in order:
+# The game is pure GDScript, so the usual ruff / mypy / pytest gates do not apply
+# to it. Their equivalents here, in order:
 #
 #   1. import       godot --headless --editor --quit
 #                   compiles every script and generates the class_name cache
@@ -23,10 +23,17 @@
 #   5. UI drive     scripts/tools/ui_smoke.gd instantiates the same scene and
 #                   calls the handlers the buttons are wired to (START, HIT,
 #                   STAY, NEXT ROUND, action target, bot timer).
+#   6. rulebook     tools/citecheck.py re-verifies every `file:line` citation in
+#                   docs/RULES.md against the code it points at, by content and
+#                   never by line arithmetic: a citation is a claim about what
+#                   the code there says, and a change that only moves lines
+#                   breaks it without failing any test above. Stdlib-only Python
+#                   (the one script in this repo, no package, no venv) and no
+#                   engine needed, so it runs last and costs under a second.
 #
-# Stages 3, 4 and 5 gate on the run's output and not only on its exit code,
+# Stages 3 to 6 gate on the run's output and not only on its exit code,
 # because Godot exits 0 even when a script blew up at runtime (proved below) —
-# and all three run under a timeout, because a script error that stops a
+# and 3, 4 and 5 run under a timeout, because a script error that stops a
 # SceneTree script before its quit() call leaves the engine running forever.
 #
 # Usage: tools/check.sh    (run it from anywhere; paths resolve themselves)
@@ -120,11 +127,11 @@ engine_at_least() {
 }
 
 echo
-echo "==> [1/5] Project import (compile + class_name cache)"
+echo "==> [1/6] Project import (compile + class_name cache)"
 "$BIN" --headless --editor --quit --path "$ROOT"
 
 echo
-echo "==> [2/5] GDScript parse check (--check-only, per file)"
+echo "==> [2/6] GDScript parse check (--check-only, per file)"
 parse_fail=0
 checked=0
 while IFS= read -r -d '' file; do
@@ -147,7 +154,7 @@ fi
 echo "PASS: $checked script files parse cleanly"
 
 echo
-echo "==> [3/5] GUT tests"
+echo "==> [3/6] GUT tests"
 if [ ! -f "$ROOT/addons/gut/gut_cmdln.gd" ]; then
 	echo "FAIL: GUT is not vendored at addons/gut/ — tests cannot run." >&2
 	exit 1
@@ -346,14 +353,14 @@ gui_smoke() {
 }
 
 echo
-echo "==> [4/5] Headless GUI boot smoke (main scene, 20 frames)"
+echo "==> [4/6] Headless GUI boot smoke (main scene, 20 frames)"
 if ! gui_smoke "boot" "" --quit-after 20; then
 	echo "FAIL: headless GUI boot"
 	exit 1
 fi
 
 echo
-echo "==> [5/5] Headless UI drive smoke (scripts/tools/ui_smoke.gd)"
+echo "==> [5/6] Headless UI drive smoke (scripts/tools/ui_smoke.gd)"
 if [ ! -f "$ROOT/scripts/tools/ui_smoke.gd" ]; then
 	echo "FAIL: scripts/tools/ui_smoke.gd is missing — the UI has no driver." >&2
 	exit 1
@@ -364,4 +371,35 @@ if ! gui_smoke "ui-drive" "UI_SMOKE_OK" -s res://scripts/tools/ui_smoke.gd; then
 fi
 
 echo
-echo "PASS: all Overdraw checks (import, parse, tests, GUI boot, GUI drive)"
+echo "==> [6/6] docs/RULES.md citations (tools/citecheck.py)"
+# Stage 6, the rulebook. An interpreter is the only thing this needs: prefer
+# python3, accept anything that calls itself python, and fail loudly (rather than
+# skipping) when the rulebook simply cannot be checked.
+PY=""
+for candidate in python3 python; do
+	if FOUND="$(command -v "$candidate" 2>/dev/null)"; then
+		PY="$FOUND"
+		break
+	fi
+done
+if [ -z "$PY" ]; then
+	echo "FAIL: no python3 on PATH, so docs/RULES.md citations cannot be checked." >&2
+	echo "      Every other stage here still runs; this one has no substitute." >&2
+	exit 1
+fi
+# Output as well as exit code, same discipline as stages 3-5: a checker that
+# found nothing to say about any citation would exit 0 just as happily as one
+# that checked them all, so the PASS line has to be there to prove the work.
+cite_out="$("$PY" "$ROOT/tools/citecheck.py" 2>&1)" && cite_rc=0 || cite_rc=$?
+printf '%s\n' "$cite_out"
+if [ "$cite_rc" -ne 0 ] || ! printf '%s' "$cite_out" | grep -q '^PASS: '; then
+	echo "FAIL: docs/RULES.md citations are not current (citecheck exited $cite_rc)"
+	echo "      Re-derive the cites listed above against the code they name, in the"
+	echo "      same PR that moved it (see AGENTS.md, Common Pitfalls). If a rule has"
+	echo "      genuinely stopped being implemented, the rulebook text is what needs"
+	echo "      the fix. tools/citecheck.py -v shows how each cite was checked."
+	exit 1
+fi
+
+echo
+echo "PASS: all Overdraw checks (import, parse, tests, GUI boot, GUI drive, rulebook cites)"

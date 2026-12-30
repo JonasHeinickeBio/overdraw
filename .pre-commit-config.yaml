@@ -3,10 +3,12 @@
 # Install once:   pre-commit install
 # Run on demand:  pre-commit run --all-files
 #
-# No Python lives in this repo, so there is no ruff/mypy/black here. The GDScript
-# gate is tools/check.sh (import + parse + GUT); it needs a Godot 4.8 binary,
-# found via $GODOT or `godot`/`godot4` on PATH, and prints what to set when it is
-# missing. CI runs the same script.
+# The game itself is pure GDScript, so the GDScript gate is tools/check.sh
+# (import + parse + GUT + GUI smokes + rulebook citations); it needs a Godot 4.8
+# binary, found via $GODOT or `godot`/`godot4` on PATH, and prints what to set when
+# it is missing. CI runs the same script. The one Python file, tools/citecheck.py
+# (stage 6), is stdlib-only and this repo has no Python package to install into, so
+# there is no ruff/mypy/black hook here; the hygiene hooks below cover it instead.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
