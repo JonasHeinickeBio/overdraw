@@ -23,6 +23,19 @@ mkdir -p build && godot --headless --path . --export-release "Linux/X11" build/o
 the binary — no separate `.pck`) and `overdraw.x86_64.sha256`. `tests/` and
 `addons/gut/` are excluded from the export.
 
+**Durable download URLs.** Both builds are also published under a fixed, version-free
+path — `releases/latest/download/` redirects to the newest `v*` tag, so these links
+never rot. Linux binary (which *is* the agent CLI): `overdraw.x86_64` and its
+`overdraw.x86_64.sha256`; Web (HTML5) build: `overdraw-web.zip` and
+`overdraw-web.zip.sha256`. Grab and run the binary in one line:
+
+```bash
+curl -fsSL -o overdraw https://github.com/JonasHeinickeBio/overdraw/releases/latest/download/overdraw.x86_64 && chmod +x overdraw
+```
+
+`overdraw-web.zip` (then `unzip`) is the browser build; verify any asset with its
+`.sha256` (`sha256sum -c`).
+
 **Running it** — no repo, no Godot install; `ldd` shows only libc/libm/libpthread,
 so headless works with no display server:
 
