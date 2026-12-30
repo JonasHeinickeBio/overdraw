@@ -58,9 +58,16 @@ own location, so `--path .` is only needed when you call `godot` yourself.
   produces the same game. Seed `0` means "take the clock" and is *not*
   reproducible — never use it in a test.
 - **Two frontends, one engine:** the Godot UI (`scripts/ui/main.gd`) and the
-  headless CLI (`scripts/cli/cli.gd`, an `extends SceneTree` script run with
-  `-s`) both drive the same `GameState`. The CLI exists so agents can play the
-  game end-to-end without a display.
+  headless CLI both drive the same `GameState`; the CLI exists so agents can play
+  the game end-to-end without a display, including inside a shipped binary with no
+  engine installed. The CLI's command engine is `scripts/cli/cli_session.gd`
+  (`class_name CliSession extends RefCounted` — the command table, the one-shot
+  splitter, dispatch and the bot drivers); it *returns* its text and never prints,
+  so two printers can mount it: `scripts/cli/cli.gd` (the dev route, an
+  `extends SceneTree` script run with `-s`, which is what `./overdraw` execs) and
+  `scripts/cli/cli_runner.gd` (the native route: `main.gd`'s `_ready` adds it
+  instead of building the interface when an exported binary is given
+  `++ --cmd` / `++ --cli`). Same commands, same bytes, either way.
 - **Rules constants** live in one place: `GameState.TARGET_SCORE` (200),
   `Card.MAX_NUMBER` (12), `Card.OVERDRAW_COUNT` (7), `Card.OVERDRAW_BONUS` (15),
   `Deck.TOTAL_CARDS` (94). Read them instead of hardcoding the numbers.
@@ -77,7 +84,11 @@ scripts/core/   pure rules engine — all RefCounted, no Node, no signals, no au
     game_state.gd  GameState     the state machine: Phase enum, turns, hit/stay,
                                  actions, round scoring, win check, engine log
     bot.gd         Bot           expected-value push-your-luck AI (hit/stay + target pick)
-scripts/cli/    headless frontend (SceneTree script, stdin session + one-shot `cmd` mode)
+scripts/cli/    the headless CLI: cli_session.gd (CliSession — the command engine:
+                  table, splitter, dispatch, bot drivers; RefCounted, returns text
+                  and never prints) + cli.gd (dev printer, SceneTree script for -s)
+                  + cli_runner.gd (native printer for exported builds)
+                  + report.gd (CliReport — the json snapshot)
 scripts/ui/     Godot frontend (Control script that builds its own scene tree in code;
                 scenes/main.tscn is a one-node shell on purpose)
 scripts/tools/  dev/gate helpers, not gameplay code (ui_smoke.gd drives the UI
@@ -94,12 +105,13 @@ Seat naming is a working convention, not cosmetics: `main.gd bot_named()` is the
 contract — a seat is bot-driven exactly when its name starts with `Bot` — and
 `main.gd seat_names(total, humans)` is what produces the names. Bots are numbered
 from **1** and *counted*, not read off the seat index (`Bot 1..N`), which is how
-the CLI names them too (`cli.gd` `_cmd_new`: `Human 1..N`, `Bot 1..N`). With one
-local human the UI names that seat `You`; as soon as the menu's **Humans** control
-asks for two or more, the human seats are `Player 1..h` and `You` is not used at
-all. A table with `humans >= 2` is pass-and-play: the only hand on screen is the
-one belonging to the human holding the device, and every change of hands stops at
-a "Pass to Player N — press READY" gate before that player's turn is drawn.
+the CLI names them too (`cli_session.gd` `_cmd_new`: `Human 1..N`, `Bot 1..N`).
+With one local human the UI names that seat `You`; as soon as the menu's
+**Humans** control asks for two or more, the human seats are `Player 1..h` and
+`You` is not used at all. A table with `humans >= 2` is pass-and-play: the only
+hand on screen is the one belonging to the human holding the device, and every
+change of hands stops at a "Pass to Player N — press READY" gate before that
+player's turn is drawn.
 `ui_smoke.gd` asserts the `You` / `Bot 1..N` spelling and
 `tests/test_hotseat_ui.gd` pins `seat_names()` and `bot_named()`, so the two
 frontends cannot drift apart silently.
@@ -300,22 +312,31 @@ Rules of thumb:
 - **Do not add node dependencies to `scripts/core`.** No `Node`, no `preload` of
   scenes, no `Engine.get_main_loop()`. The moment the engine needs a scene tree,
   the CLI and the tests stop being trustworthy.
-- **An exported binary ignores `-s, --script` from Godot 4.6 up.** The engine's own
-  availability legend demotes the flag to editor-only in 4.6 (official export
+- **An exported binary ignores `-s, --script` from Godot 4.6 up.** The engine's
+  own availability legend demotes the flag to editor-only in 4.6 (official export
   templates are not built with `disable_path_overrides=false`), so
   `./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd …` does not
-  error — it runs `run/main_scene` instead and never exits. Measured on
-  byte-identical `cli.gd`: 4.3 export templates run it (exit 0, prints the round),
+  error — it runs `run/main_scene` instead and never exits. Measured on the
+  then-single `cli.gd`: 4.3 export templates run it (exit 0, prints the round),
   4.8 templates hang 25/25 runs; it burned 1h11m of CI before it was pinned down.
-  So never put `-s` behind an exported binary — hand the pack to an editor build
-  with `--main-pack` (that is what the release `Smoke test` step does), and keep
-  `timeout` on every smoke command so a hang goes red in seconds. Full write-up:
-  "Running it" in `docs/BUILD.md`.
+  So never put `-s` behind an exported binary, and keep `timeout` on every smoke
+  command so a hang goes red in seconds. No workaround is needed any more either:
+  the CLI is now served *by* `run/main_scene`, so a shipped binary drives it with
+  no engine install — `./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd
+  status`, or a whole session piped to `./overdraw.x86_64 --headless ++ --cli`.
+  `++` is what starts the user-argument list (`OS.get_cmdline_user_args()`), and
+  `--headless` is required wherever there is no display, because an export creates
+  its window before any script runs. Two behaviours differ from the `./overdraw`
+  wrapper on purpose: the exported route exits 1 when a command failed
+  (`CliSession.failed`) or nothing was given, where the wrapper has always exited 0
+  — the published contract; and a Web build gets no argv and no stdin at all, so
+  the CLI stays a native-export feature. Full write-up: "Running it" in
+  `docs/BUILD.md`.
 - **The CLI only sees arguments after `--`.** `overdraw` passes them correctly;
   if you call `godot -s res://scripts/cli/cli.gd` by hand, put user args after
   `--` or they are parsed as engine flags. In `cmd` mode the arguments are
-  flattened and re-grouped by command arity (`ARG_MAX`, narrowed by
-  `NUMERIC_ARGS` and `ARG_WORDS` in `cli.gd`), so the *shell's* quoting carries no
+  flattened and re-grouped by command arity (`ARG_MAX`, narrowed by `NUMERIC_ARGS`
+  and `ARG_WORDS` in `cli_session.gd`), so the *shell's* quoting carries no
   meaning: `cmd "new 1 2 42" "hit"`, `cmd "new 1 2 42 hit"` and
   `cmd new 1 2 42 hit` all run the same two commands, and an argument that is
   also a command word survives (`action drop` is one command). A slot that only
@@ -358,11 +379,12 @@ Rules of thumb:
 - **`json` mode is a pure read, not a second engine.** `scripts/cli/report.gd`
   (`CliReport.snapshot`) turns a `GameState` into a JSON-safe Dictionary
   (dict/array/string/int/float/bool only, never an `Object`) and mutates nothing.
-  `cli.gd` prints one compact `JSON.stringify` line per game command
-  (`JSON_COMMANDS`) *after* its human output, so prose stays byte-identical when
-  off; agents read the last JSON line. New game commands go in `JSON_COMMANDS`;
-  meta commands (`help`, `json`, `sim`, quit) never emit. Keep `snapshot` side-
-  effect free and add any new field as JSON-safe data only.
+  `cli_session.gd` emits one compact `JSON.stringify` line per game command
+  (`JSON_COMMANDS`) *after* that command's human output, which the printer prints
+  verbatim, so prose stays byte-identical when off; agents read the last JSON
+  line. New game commands go in `JSON_COMMANDS`; meta commands (`help`, `json`,
+  `sim`, quit) never emit. Keep `snapshot` side-effect free and add any new field
+  as JSON-safe data only.
 - **GUT is vendored.** Update it by replacing the contents of `addons/gut/`, not
   by adding a submodule. The vendored GUT major tracks the engine major; if they
   drift the addon fails to load (a newer GUT does not even parse on an older
@@ -515,5 +537,7 @@ and the capture tool that would catch a visual regression is not a gate.
 - Nothing here is a network service: the game runs offline, the CLI runs only
   local code. Do not add telemetry, remote asset downloads or third-party
   addons without a review — addons are vendored source that ships with the game.
-- CI runs on `ubuntu-latest` with a pinned Godot 4.8 download URL, and runs only
-  `tools/check.sh`. Do not add secrets or push-triggered deployments to it.
+- CI runs on `ubuntu-latest` with a pinned Godot 4.8 download URL. Its one gate
+  is `tools/check.sh`, behind a pre-flight `python3 tools/citecheck.py -v` that
+  fails the job if the checkout loses the history stage 6's drift layer needs
+  (`fetch-depth: 0`). Do not add secrets or push-triggered deployments to it.

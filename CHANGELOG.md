@@ -15,6 +15,46 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
 
+### Added
+
+- `tools/citecheck.py`, a stdlib-only checker that re-verifies every `file:line`
+  citation in `docs/RULES.md` against the code it points at, by content and never
+  by line arithmetic: the range must delimit real code, the fragment or symbol the
+  rulebook quotes next to it must be there, the bytes the same range held at the
+  last revision the rulebook was re-derived at must still be there, and the
+  document's own `§n` and file references must resolve. Wired into
+  `tools/check.sh` as stage 6, so moving lines in a cited file now fails the gate
+  instead of silently invalidating the rulebook. The 12 problems it reported on
+  arrival are fixed in the same PR; none baselined. (#51)
+
+### Continuous integration
+
+- `fetch-depth: 0` on the CI checkout. Citecheck's drift layer compares each cited
+  range against the code at the last rulebook revision, so with the default depth
+  of 1 it has no history and announces itself off: stage 6 was running three of
+  its four layers in CI, and the 126 cites with nothing quoted next to them were
+  covered by range shape alone. The gate step now echoes the layer state and fails
+  if the drift layer is off, so losing the history turns the build red rather than
+  quietly halving the check. (#52)
+- The CI gate step's comment now lists all six stages — it described five and
+  predated the citation stage. (#52)
+
+### Documentation
+
+- `AGENTS.md` handed off to the post-#49 CLI layout: the command engine is
+  `scripts/cli/cli_session.gd` (`CliSession`, which returns text instead of
+  printing it) behind two printers — `cli.gd` for the dev `-s` route and
+  `cli_runner.gd` for the native exported route — in Key Facts, the architecture
+  tree, the `_cmd_new` seat-naming note, the `ARG_MAX`/`NUMERIC_ARGS`/`ARG_WORDS`
+  arity note and the `json` emit note. (#52)
+- The exported-binary pitfall narrowed accordingly: it keeps the 4.6 `-s →
+  run/main_scene` history, the 1h11m CI cost and the `timeout` discipline, drops
+  the `--main-pack` advice that #49 made obsolete, and documents what replaced it
+  — `++ --cmd` / `++ --cli` on the shipped binary with no engine install, `++` as
+  the start of `OS.get_cmdline_user_args()`, why `--headless` is mandatory without
+  a display, the exported route's exit-1-on-failure against the wrapper's
+  always-0 contract, and that a Web build has no CLI at all. (#52)
+
 ## [0.2.1] - 2026-12-30
 
 Tag `v0.2.1`; PRs #40, #42 and #44–#49. Shipped as
