@@ -4,9 +4,15 @@ extends SceneTree
 ## Instantiates `scenes/main.tscn` (whose script builds the whole interface in
 ## code), then calls the same handler functions the on-screen buttons are wired
 ## to: menu START and "How to play", the table's HIT / STAY / NEXT ROUND, the
-## Anchor/Squall target and Drop buttons, and the bot timer's callback. Every
-## click a player can make therefore runs at least once, from a fixed seed, so a
-## crash in the UI layer fails `tools/check.sh` instead of waiting for a human.
+## Anchor/Squall target and Drop buttons, the READY button, and the bot timer's
+## callback. Every click a player can make therefore runs at least once, from a
+## fixed seed, so a crash in the UI layer fails `tools/check.sh` instead of
+## waiting for a human.
+##
+## The hotseat steps (`_hotseat_steps`) drive the same buttons adversarially: they
+## ask what a player is *shown* while the device changes hands, when READY is
+## pressed twice, when the seat before them busted, when an action parks the clock
+## on them mid-turn, and when a bot turn sits between two humans.
 ##
 ## Usage (tools/check.sh step 5 does this):
 ##   godot --headless --path . -s res://scripts/tools/ui_smoke.gd
@@ -21,6 +27,8 @@ const HUMAN := 0      ## the UI puts the local player in seat 0, named "You"
 const MAX_FRAMES := 120  ## frames to wait for _ready() to have built the UI
 const SEATS := 3
 const SEED := 42      ## never 0: 0 means "take the clock"
+const HOTSEAT_SEATS := 2    ## a table of nothing but humans: pure pass-and-play
+const HOTSEAT_HUMANS := 2   ## humans sharing the device on every hotseat table here
 
 var _ui = null
 var _frames := 0
@@ -69,6 +77,9 @@ func _drive() -> void:
 	_round_with_stay(ui)
 	_anchor_on_a_stacked_deck(ui)
 	_squall_then_drop(ui)
+	# Before `_sound_cues`, which unmutes the sound helper for the rest of the run:
+	# the hotseat steps fire real transitions and must not start opening a device.
+	_hotseat_steps(ui)
 	_sound_cues(ui)
 	_check(ui.state.log.size() > 0, "the engine log grew")
 	_check(ui.last_log_index > 0, "the UI log panel synced with the engine log")
@@ -226,6 +237,242 @@ func _squall_then_drop(ui) -> void:
 	_check(ui.message_label.text != "", "the message line was written")
 
 
+# ---------------------------------------------------------------- hotseat
+
+func _hotseat_steps(ui) -> void:
+	## The pass-and-play gate, driven the way an opponent would: a gate that is up
+	## before the first card is dealt, READY pressed twice, a bust handing the device
+	## over, an action parking the clock on a human mid-turn, and a bot turn between
+	## two humans across a round boundary.
+	##
+	## README states the contract in one sentence — the table shows only the hand of
+	## the player whose turn it is, and asks for a READY press every time the device
+	## changes hands — so every check here reads what the table actually *rendered*
+	## (which card faces exist, which note sits in the hand area, which buttons are
+	## live, which score lines are blank) instead of the engine state, which would
+	## have stayed correct no matter what the front end painted. That distinction is
+	## the whole point: the gate lives in `main.gd` and nowhere else.
+	_hotseat_handoff(ui)
+	_hotseat_bust_cascade(ui)
+	_hotseat_pending_action(ui)
+	_hotseat_bot_interleave(ui)
+	# Back to the single-human menu the rest of the drive expects: `_on_start` honours
+	# the retired bots switch above the Humans control, and `_restart` never touches
+	# either, so the sound step that follows must find it pressed again.
+	ui.bots_check.set_pressed_no_signal(true)
+	ui.humans_option.select(0)
+	ui.players_spin.value = SEATS
+
+
+func _hotseat_handoff(ui) -> void:
+	## A two-human table from START to the first turn of round 2: the gate has to be up
+	## before the first card is dealt, one READY press has to let exactly one player
+	## through, and pressing it twice must cost the table nothing.
+	if not _start_hotseat(ui, HOTSEAT_SEATS, HOTSEAT_HUMANS, "the hand-off walk"):
+		return
+	var state = ui.state
+	_check(ui._hotseat() and state.players[HUMAN].name == "Player 1"
+		and state.players[1].name == "Player 2",
+		"a two-human table is pass-and-play and names its seats 'Player 1..h'")
+	# (1) START deals behind the gate: not even the first player sees a card yet.
+	_check(ui._gate_on() and ui.shown_seat == HUMAN and ui.ready_button.visible
+		and ui.pass_label.visible and ui.pass_label.text.contains("Player 1"),
+		"the gate is up for the first human straight after START ('%s')"
+		% ui.pass_label.text)
+	_check(ui.hit_button.disabled and ui.stay_button.disabled,
+		"HIT and STAY are dead while the gate is up")
+	_check(_faces_in(ui.my_box).is_empty()
+		and _note_in(ui.my_box).contains("hand hidden")
+		and _note_in(ui.my_box).contains("Player 1"),
+		"the hand area is cleared to a note naming the player, not filled with cards")
+	_check(_blank_scores(ui),
+		"no projected score, risk line or own-total line is read off a hidden hand")
+	_check(_opponents_listed(ui) == ["Player 1", "Player 2"]
+		and _row_faces(ui, "Player 1").is_empty()
+		and _row_faces(ui, "Player 2").is_empty(),
+		"on a table of humans only, a gated frame draws no card face at all (row %s)"
+		% ", ".join(_opponents_listed(ui)))
+	# (2) one READY press lets exactly that one player through.
+	_force_row(ui, HUMAN, 4)
+	ui._on_ready()
+	_check(not ui._gate_on() and ui.shown_seat == state.current,
+		"READY puts the seat that is on turn in the hand area")
+	_check(_faces_in(ui.my_box) == ["4"] and _note_in(ui.my_box) == ""
+		and _opponents_listed(ui) == ["Player 2"],
+		"the revealed table holds that seat's own cards and nobody else's (faces %s)"
+		% ", ".join(_faces_in(ui.my_box)))
+	_check(not ui.hit_button.disabled and not ui.stay_button.disabled
+		and not _blank_scores(ui),
+		"and READY hands the turn over: both buttons live, score lines filled")
+	# (3) a double press must neither skip a seat nor advance it twice.
+	var before := _faces_in(ui.my_box)
+	var deck_size: int = state.deck.size()
+	ui._on_ready()
+	ui._on_ready()
+	_check(state.current == HUMAN and ui.shown_seat == HUMAN and not ui._gate_on()
+		and not state.players[1].banked and not state.players[1].busted,
+		"two stray READY presses are inert: still seat 1's turn, seat 2 untouched")
+	_check(_faces_in(ui.my_box) == before and _note_in(ui.my_box) == ""
+		and state.deck.size() == deck_size,
+		"and a stray press draws nothing and re-hides nothing")
+	# (4) seat 1 banks: the device changes hands, so the gate goes back up.
+	ui._on_stay()
+	_check(state.current == 1 and state.players[HUMAN].banked,
+		"STAY ended seat 1's turn and moved the clock to Player 2")
+	_check(ui._gate_on() and ui.pass_label.text.contains("Player 2")
+		and _note_in(ui.my_box).contains("Player 2") and _blank_scores(ui)
+		and ui.hit_button.disabled,
+		"the incoming player is gated by name, with no hand and no scores")
+	_check(_row_faces(ui, "Player 1").is_empty()
+		and _row_status(ui, "Player 1").begins_with("banked"),
+		"the seat that just banked is marked out and its row stays face down ('%s')"
+		% _row_status(ui, "Player 1"))
+	# (5) the last human banks too: a round end is not a change of hands.
+	ui._on_ready()
+	ui._on_stay()
+	_check(state.phase == GameState.Phase.ROUND_END and not ui._gate_on()
+		and ui.next_button.visible and not ui.ready_button.visible,
+		"a round end disarms the gate and offers NEXT ROUND, not READY (phase %s)"
+		% _phase(ui))
+	# (6) and the next round opens behind a fresh gate, on a fresh table.
+	ui._on_next_round()
+	_check(state.round_number == 2 and state.current == 1 and ui._gate_on()
+		and ui.shown_seat == 1,
+		"round 2 opens gated on its dealer, Player 2 (current %d)" % state.current)
+	_check(_faces_in(ui.my_box).is_empty() and _row_faces(ui, "Player 1").is_empty()
+		and _blank_scores(ui) and _row_status(ui, "Player 1") == "in play"
+		and ui.round_label.text == "Round 2",
+		"nothing from round 1 is left on the table for round 2 (status '%s')"
+		% _row_status(ui, "Player 1"))
+
+
+func _hotseat_bust_cascade(ui) -> void:
+	## Two humans who both bust in a row. A bust clears the row inside the engine, so
+	## what this guards is the frame: the gated table must not be holding on to the
+	## cards it showed the player a moment earlier, and the busted seat has to read as
+	## out in the rivals row everybody can see.
+	if not _start_hotseat(ui, HOTSEAT_SEATS, HOTSEAT_HUMANS, "the bust cascade"):
+		return
+	var state = ui.state
+	_force_row(ui, HUMAN, 6)
+	_stack(ui, Card.number(6))   # its twin on top of the deck: the next draw busts
+	ui._on_ready()
+	_check(_faces_in(ui.my_box) == ["6"],
+		"the player about to bust is shown its own row (faces %s)"
+		% ", ".join(_faces_in(ui.my_box)))
+	ui._on_hit()
+	_check(state.players[HUMAN].busted and not state.players[HUMAN].active
+		and _row_status(ui, "Player 1") == "BUST",
+		"the duplicate busted seat 1, took it out of the round and marked it out")
+	_check(state.current == 1 and ui._gate_on() and ui.shown_seat == 1
+		and ui.pass_label.text.contains("Player 2"),
+		"the next human is gated by name before it sees anything")
+	_check(_faces_in(ui.my_box).is_empty() and _row_faces(ui, "Player 1").is_empty()
+		and _row_faces(ui, "Player 2").is_empty() and _blank_scores(ui),
+		"the gated frame keeps no card face from the busted row, and shows no scores")
+	# seat 2 busts immediately after: the round ends without a press to skip.
+	_force_row(ui, 1, 11)
+	_stack(ui, Card.number(11))
+	ui._on_ready()
+	_check(_faces_in(ui.my_box) == ["11"],
+		"READY shows seat 2 its own row and only its own (the busted row reads '%s')"
+		% _row_hidden(ui, "Player 1"))
+	ui._on_hit()
+	_check(state.players[1].busted and state.phase == GameState.Phase.ROUND_END,
+		"the second bust ends the round (phase %s)" % _phase(ui))
+	_check(not ui._gate_on() and not ui.ready_button.visible
+		and _faces_in(ui.my_box).is_empty() and ui.next_button.visible,
+		"a round end needs no READY press and leaves no hand on the table")
+	ui._on_next_round()
+	_check(ui._gate_on() and ui.shown_seat == 1 and _faces_in(ui.my_box).is_empty()
+		and _row_faces(ui, "Player 1").is_empty()
+		and _row_hidden(ui, "Player 2") == "hidden (%d)" % state.players[1].round_cards.size(),
+		"round 2 re-gates both players behind a row-by-row fresh deal (rival '%s')"
+		% _row_hidden(ui, "Player 1"))
+
+
+func _hotseat_pending_action(ui) -> void:
+	## An Anchor drawn on a human's own turn parks the clock on that seat in
+	## ACTION_PENDING. The gate exists for a change of hands, so it must stay DOWN here
+	## (a re-arm would lock the player out of their own pending action), the pending
+	## seat must keep showing its own hand to itself, and it must not also be listed in
+	## the rivals row — the duplicate-row fix of #27, asserted on a hotseat table where
+	## the acting seat's row is hidden from everyone else.
+	if not _start_hotseat(ui, HOTSEAT_SEATS, HOTSEAT_HUMANS, "the pending-action step"):
+		return
+	var state = ui.state
+	_force_row(ui, HUMAN, 3)
+	ui._on_ready()
+	_stack(ui, Card.anchor())
+	ui._on_hit()
+	_check(state.phase == GameState.Phase.ACTION_PENDING and state.current == HUMAN
+		and state.pending_action != null,
+		"the Anchor is pending and the clock has not moved off seat 1")
+	_check(not ui._gate_on() and ui.shown_seat == HUMAN and not ui.ready_button.visible
+		and not ui.pass_label.visible,
+		"a pending action does not gate the player still holding the device")
+	_check(_faces_in(ui.my_box) == ["3"],
+		"the pending player's own row stays on screen for itself (faces %s)"
+		% ", ".join(_faces_in(ui.my_box)))
+	_check(_opponents_listed(ui) == ["Player 2"] and _row_faces(ui, "Player 2").is_empty(),
+		"the acting seat is not repeated in the rivals row, and its target stays face down")
+	_check(ui.hit_button.disabled and ui.stay_button.disabled and _live_buttons(ui) >= 2
+		and _valid_target(ui) == 1,
+		"the turn is parked on the action: HIT/STAY dead, target and Drop built (%d)"
+		% _live_buttons(ui))
+	ui._on_action_target(1)
+	_check(state.players[1].banked and state.phase == GameState.Phase.TURN
+		and state.current == HUMAN and not ui._gate_on()
+		and _faces_in(ui.my_box) == ["3"],
+		"playing it banks the rival and leaves the human mid-turn, still looking at a hand")
+
+
+func _hotseat_bot_interleave(ui) -> void:
+	## Two humans with a bot between them and the round boundary, so one table crosses
+	## every kind of hand-off: human→human (gate up), human→bot (gate down, nobody has
+	## to press anything) and bot→human (gate up again).
+	if not _start_hotseat(ui, SEATS, HOTSEAT_HUMANS, "the bot interleave"):
+		return
+	var state = ui.state
+	_check(state.players[2].name == "Bot 1" and ui._is_bot(2) and not ui._is_bot(1),
+		"a two-human three-seat table is Player 1, Player 2, Bot 1 ('%s')"
+		% state.players[2].name)
+	ui._on_ready()
+	ui._on_stay()
+	_check(ui._gate_on() and ui.shown_seat == 1,
+		"the human-to-human hand-off goes through the gate")
+	_force_row(ui, 1, 5)
+	ui._on_ready()
+	# Numbers only from here: a bot that cannot draw an Anchor or Squall hands the turn
+	# over the way this step says it will, instead of banking the human out of it.
+	_stack_deck(ui, [8, 1, 2, 3, 4, 6, 7, 10, 11, 12])
+	ui._on_hit()
+	_check(state.current == 2 and ui._is_bot(state.current),
+		"Player 2's draw passed the clock to the bot (current %d)" % state.current)
+	_check(not ui._gate_on() and ui.shown_seat == -1 and not ui.ready_button.visible
+		and not ui.pass_label.visible and _faces_in(ui.my_box).is_empty()
+		and ui.hit_button.disabled and ui.stay_button.disabled,
+		"a bot turn needs no press: gate down, hand area empty, human buttons dead")
+	_run_bots(ui)
+	_check(state.current == 1 and ui._gate_on() and ui.shown_seat == 1
+		and ui.pass_label.text.contains("Player 2"),
+		"the gate re-arms when the bot hands back to a human seat (current %d)"
+		% state.current)
+	_check(_faces_in(ui.my_box).is_empty() and _blank_scores(ui)
+		and _row_faces(ui, "Player 2").is_empty()
+		and _row_hidden(ui, "Player 2") == "hidden (%d)" % state.players[1].round_cards.size()
+		and _row_faces(ui, "Player 1").is_empty(),
+		"the row Player 2 is building stays face down behind that gate ('%s')"
+		% _row_hidden(ui, "Player 2"))
+	_check(_row_faces(ui, "Bot 1").size() == state.players[2].round_cards.size(),
+		"the bot's own hand is still open, gate or no gate (%d faces)"
+		% _row_faces(ui, "Bot 1").size())
+	ui._on_ready()
+	_check(_faces_in(ui.my_box) == _card_names(state.players[1].round_cards)
+		and not ui._gate_on() and not ui.hit_button.disabled,
+		"READY hands the human its own row back, card for card")
+
+
 # ---------------------------------------------------------------- helpers
 #
 # Every helper takes the driver's UI node untyped: scripts/ui/main.gd carries no
@@ -378,6 +625,151 @@ func _phase(ui) -> String:
 	return GameState.Phase.keys()[ui.state.phase]
 
 
+# ---------------------------------------------------------------- hotseat helpers
+#
+# These read the table the way the player does: which card faces were drawn, which
+# note replaced them, which lines are blank and which buttons respond. The engine
+# state underneath is already covered by the GUT suite.
+
+func _start_hotseat(ui, seats: int, humans: int, what: String) -> bool:
+	## Press START for a pass-and-play table. The retired bots switch has to be
+	## *released* or `_on_start` forces one human seat, which would silently make the
+	## whole hotseat block drive the single-player table (see main.gd `_on_start`).
+	ui.bots_check.set_pressed_no_signal(false)
+	ui.humans_option.select(humans - 1)
+	ui.players_spin.value = seats
+	ui.seed_spin.value = SEED
+	ui._on_start()
+	var ok: bool = ui.state != null and ui.state.round_number == 1 and ui.humans == humans
+	_check(ok, "START built a %d-seat / %d-human hotseat table for %s (humans %d)"
+		% [seats, humans, what, ui.humans])
+	return ok
+
+
+func _force_row(ui, i: int, value: int) -> void:
+	## Put one known card on seat `i`'s row with no Parachute to eat it, so a step can
+	## say which faces the player is about to be shown. Pair it with `_stack`, whose
+	## twin on top of the deck forces the bust.
+	ui.state.players[i].round_cards.clear()
+	ui.state.players[i].round_cards.append(Card.number(value))
+	ui.state.players[i].parachute_held = false
+
+
+func _stack_deck(ui, values) -> void:
+	## A known draw order for the rest of the round. `draw()` is `pop_back()`, so
+	## appending reversed makes `values[0]` the next card (the pattern
+	## `scripts/tools/capture_shots.gd` uses for its frames).
+	ui.state.deck._cards.clear()
+	for i in range(values.size() - 1, -1, -1):
+		ui.state.deck._cards.append(Card.number(int(values[i])))
+
+
+func _run_bots(ui) -> void:
+	## Call the bot timer's callback until the clock leaves the bot seat or the round
+	## ends — the same call `bot_timer.timeout` makes, so no wall-clock time is waited.
+	var guard := 0
+	while ui.state != null and ui._on_the_clock() and ui._is_bot(ui.state.current):
+		guard += 1
+		if guard > 60:
+			_check(false, "the bot did not hand the turn over within 60 timer calls")
+			return
+		ui._on_bot_timer()
+
+
+func _faces_in(box) -> Array[String]:
+	## The card faces drawn directly inside one container the UI fills with
+	## `make_card_view()` panels: the hand area, or a rival row's card box. A row that
+	## is hidden instead holds a Label, so this returns nothing for it — which is the
+	## whole difference the gate is supposed to make, and why the checks read the
+	## render and not the state. `box` is untyped like the rest of the drive: the panel
+	## comes off the untyped UI node and main.gd carries no class_name.
+	var faces: Array[String] = []
+	for child in box.get_children():
+		if child.is_queued_for_deletion():
+			continue  # the previous rebuild leaves the tree at the end of the frame
+		var view := child as Control
+		if view != null and view.tooltip_text != "":
+			faces.append(view.tooltip_text)  # the display name `make_card_view` set
+	return faces
+
+
+func _note_in(box) -> String:
+	## The text of the note `box` holds when it holds no cards ("" when it is full of
+	## faces). `_rebuild_my_row` writes "[ hand hidden — X has not pressed READY ]".
+	for child in box.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var label := child as Label
+		if label != null:
+			return label.text
+	return ""
+
+
+func _row_body(ui, who: String) -> VBoxContainer:
+	## The body of the rivals-row panel for seat `who` (name, total, status, card box),
+	## or null when the row does not list that seat right now — which is how the UI
+	## marks the one seat whose hand is in the area below.
+	for child in ui.opponents_box.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var panel := child as PanelContainer
+		if panel == null:
+			continue
+		var body := panel.get_child(0) as VBoxContainer
+		var name_label := body.get_child(0) as Label
+		if name_label != null and name_label.text == who:
+			return body
+	return null
+
+
+func _row_faces(ui, who: String) -> Array[String]:
+	## The faces drawn under one rival's name line — empty when that row is face down.
+	var faces: Array[String] = []
+	var body := _row_body(ui, who)
+	if body == null:
+		return faces
+	return _faces_in(body.get_child(3))
+
+
+func _row_status(ui, who: String) -> String:
+	## The status line of one rival's panel: "in play", "banked N" or "BUST".
+	var body := _row_body(ui, who)
+	if body == null:
+		return ""
+	var label := body.get_child(2) as Label
+	return "" if label == null else label.text
+
+
+func _row_hidden(ui, who: String) -> String:
+	## The "hidden (n)" line of a face-down row ("" when the row is drawn face up).
+	var body := _row_body(ui, who)
+	if body == null:
+		return ""
+	var cards := body.get_child(3) as HBoxContainer
+	if cards == null or cards.get_child_count() == 0:
+		return ""
+	var label := cards.get_child(0) as Label
+	return "" if label == null else label.text
+
+
+func _blank_scores(ui) -> bool:
+	## True when every score line the UI owns is empty. While the gate is up,
+	## `_refresh_center` returns before writing the projected score and bust risk, and
+	## `_rebuild_my_row` clears the own-total line, so any of them filled is a number
+	## read off a hand nobody has revealed yet.
+	return ui.info_scores.text == "" and ui.risk_label.text == "" \
+		and ui.my_score_label.text == ""
+
+
+func _card_names(cards) -> Array[String]:
+	## One engine row as the screen shows it: the display names, in row order. This is
+	## what `_faces_in` has to match for the hand area to be that seat's own hand.
+	var names: Array[String] = []
+	for c in cards:
+		names.append(c.display_name())
+	return names
+
+
 func _check(ok: bool, what: String) -> void:
 	_checks += 1
 	if not ok:
@@ -391,7 +783,12 @@ func _fail(what: String) -> void:
 
 func _finish() -> void:
 	if _failures == 0:
-		print("%s (%d checks, %d seats, seed %d)" % [MARKER, _checks, SEATS, SEED])
+		# The suffix says which tables this run drove: the single-human table of
+		# `SEATS` seats, and the pass-and-play tables of `HOTSEAT_HUMANS` humans. The
+		# marker word is what `tools/check.sh` stage 5 greps for, so it stays first and
+		# alone, and the count is not hardcoded anywhere else.
+		print("%s (%d checks, %d seats, seed %d, hotseat %d humans)"
+			% [MARKER, _checks, SEATS, SEED, HOTSEAT_HUMANS])
 		quit(0)
 	else:
 		# Deliberately not the MARKER string: the gate greps for it, and a run
