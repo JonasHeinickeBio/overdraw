@@ -16,7 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # GUT 9.7.1 is vendored in addons/gut, so no submodule checkout.
+      # fetch-depth 0 because stage 6 of the gate is history-dependent: the
+      # citation drift layer compares each cited range against the bytes it held
+      # at the last revision docs/RULES.md was re-derived at, and switches itself
+      # off on a shallow clone (the actions/checkout default of 1), leaving only
+      # the band/quote/refs layers to run.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Godot 4.8
         run: |
@@ -26,10 +33,24 @@ jobs:
           sudo install -m755 /tmp/godot/Godot_v4.8-stable_linux.x86_64 /usr/local/bin/godot
           godot --version
 
-      # Single gate for the repo: imports the project (builds the .godot/
-      # class_name cache), parse-checks every .gd file with --check-only, runs
-      # the GUT suite in res://tests, then boots the GUI headlessly twice — the
+      # Single gate for the repo, six stages: imports the project (builds the
+      # .godot/ class_name cache), parse-checks every .gd file with --check-only,
+      # runs the GUT suite in res://tests, boots the GUI headlessly twice — the
       # main scene for 20 frames, and scripts/tools/ui_smoke.gd, which drives the
-      # UI's own button handlers. Fails the build on anything else.
+      # UI's own button handlers — then re-verifies every docs/RULES.md file:line
+      # citation against the code (tools/citecheck.py, stage 6). Fails the build on
+      # anything else.
+      #
+      # The first line echoes stage 6's coverage, which the gate itself runs
+      # quietly: check.sh calls citecheck without -v, so the drift layer's on/off
+      # state is otherwise invisible in the log. Grepping for "drift layer on"
+      # rather than just printing it means a checkout that loses its history turns
+      # the build red instead of silently halving the citation gate.
       - name: Import, parse-check and test
-        run: ./tools/check.sh
+        run: |
+          cite_out="$(python3 tools/citecheck.py -v || true)"
+          printf '%s\n' "$cite_out" | grep 'drift layer on' || {
+            echo "::error::citecheck's drift layer is off - this checkout has no history (needs fetch-depth: 0)"
+            exit 1
+          }
+          ./tools/check.sh
