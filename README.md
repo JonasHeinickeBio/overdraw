@@ -375,7 +375,7 @@ binary shows the game or the CLI.
 overdraw/
 ├── overdraw                # bash wrapper: launches the headless CLI
 ├── project.godot           # Godot 4.8 project (main scene: scenes/main.tscn)
-├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke + citations
+├── tools/check.sh          # quality gate: import, parse, GUT, GUI boot, GUI drive, cites
 ├── addons/gut/             # GUT 9.7.1, vendored
 ├── scenes/main.tscn        # one Control node; the UI is built in code
 ├── docs/RULES.md           # full rulebook, cited to the engine
