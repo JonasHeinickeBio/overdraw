@@ -256,6 +256,7 @@ func _hotseat_steps(ui) -> void:
 	_hotseat_bust_cascade(ui)
 	_hotseat_pending_action(ui)
 	_hotseat_bot_interleave(ui)
+	_hotseat_log_redaction(ui)
 	# Back to the single-human menu the rest of the drive expects: `_on_start` honours
 	# the retired bots switch above the Humans control, and `_restart` never touches
 	# either, so the sound step that follows must find it pressed again.
@@ -471,6 +472,83 @@ func _hotseat_bot_interleave(ui) -> void:
 	_check(_faces_in(ui.my_box) == _card_names(state.players[1].round_cards)
 		and not ui._gate_on() and not ui.hit_button.disabled,
 		"READY hands the human its own row back, card for card")
+
+
+func _hotseat_log_redaction(ui) -> void:
+	## Pass-and-play privacy at the two places the record can leak a hidden hand: the
+	## event-log panel and the one-line status flash. A gated frame must paint a hidden
+	## seat's draw as "a card" while the engine's own log line keeps the face — the CLI
+	## transcript is the contract, so redaction is render-only and re-derived every
+	## frame. Bots and public scoreboard numbers stay verbatim; a multi-digit number
+	## that merely *contains* the redacted card's digits must not be corrupted; and a
+	## scripted press of HIT/STAY while the gate is up (fix (a)) must be inert. Every
+	## check reads what the panel actually painted, not state.log, which never changes.
+	if not _start_hotseat(ui, 3, 2, "the log-redaction walk"):
+		return
+	var state = ui.state
+	# Player 1 (seat 0) draws a known face, then hands the device to Player 2, whose
+	# gate re-arms the instant the draw is logged — the leak window.
+	_force_row(ui, 0, 7)
+	ui._on_ready()
+	_stack(ui, Card.number(9))
+	ui._on_hit()
+	var last_log: String = state.log[state.log.size() - 1]
+	_check(state.current == 1 and ui._gate_on(),
+		"the draw ended seat 1 and gated seat 2 (current %d, gate %s)"
+		% [state.current, ui._gate_on()])
+	_check(last_log == "Player 1 draws 9",
+		"the engine's own log line still carries the face ('%s')" % last_log)
+	var painted := _panel_log_text(ui)
+	_check(painted.has("Player 1 draws a card"),
+		"the gated panel renders the hidden seat's draw without its face ('%s')"
+		% ", ".join(painted))
+	_check(not painted.has("Player 1 draws 9"),
+		"the gated panel does not paint the hidden face ('%s')" % ", ".join(painted))
+	# FIX (a): a scripted press of the turn handlers while gated must not act for seat 2.
+	var deck_before: int = state.deck.size()
+	var log_before: int = state.log.size()
+	ui._on_hit()
+	ui._on_stay()
+	_check(state.deck.size() == deck_before and state.log.size() == log_before
+		and state.current == 1 and not state.players[1].banked,
+		"HIT/STAY called directly while the gate is up draw nothing, log nothing, bank nobody")
+	# FIX (b): the draw's status flash must not stay up naming a hidden face either.
+	_check(not ui.message_label.text.contains("9"),
+		"the gated status line does not leak the hidden face ('%s')" % ui.message_label.text)
+	# Once seat 2 is revealed (gate down) it is the seat on the clock, so the whole
+	# panel — seat 1's finished draw included — returns to the public, verbatim text.
+	ui._on_ready()
+	_check(not ui._gate_on() and _panel_log_text(ui).has("Player 1 draws 9"),
+		"the revealed frame paints seat 1's history verbatim again")
+	# The mixed-number hazard and the verbatim-elsewhere rules, straight through the
+	# renderer. Re-arm a gated frame by hand so these pure checks need no new deal.
+	ui.shown_seat = 0
+	ui.awaiting_ready = true
+	var gotcha: String = ui._redact_log_line("Player 2 draws 4 — reaches 24")
+	_check(gotcha == "Player 2 draws a card — reaches 24",
+		"a redacted card face never corrupts an unrelated multi-digit number ('%s')" % gotcha)
+	_check(ui._redact_log_line("Bot 1 draws 9") == "Bot 1 draws 9",
+		"a bot's draw renders verbatim even while the gate is up")
+	_check(ui._redact_log_line("Player 1 banks 4 (total 40)")
+		== "Player 1 banks their round (total 40)",
+		"a hidden seat's banked score is degraded but its public running total is kept")
+	_check(ui._redact_log_line("Player 2 anchors Player 1 — forced to bank 12")
+		== "Player 2 anchors Player 1 — forced to bank their round",
+		"the round score an Anchor forced out of a hidden rival is degraded")
+
+
+func _panel_log_text(ui) -> Array[String]:
+	## The exact strings painted on the event-log panel right now, skipping the labels
+	## a previous rebuild queued for deletion. Redaction is a render concern, so the
+	## checks read this instead of `state.log`.
+	var out: Array[String] = []
+	for child in ui.log_box.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var label := child as Label
+		if label != null:
+			out.append(label.text)
+	return out
 
 
 # ---------------------------------------------------------------- helpers

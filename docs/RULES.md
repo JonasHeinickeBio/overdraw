@@ -10,7 +10,10 @@ Squall transcript render for bot turns, and the toolchain is now Godot 4.8 / GUT
 9.7.1 per PR #38, which changes no rule), re-checked at `6d56cb8` where the three
 frontend/operations sections (`§9` handoff privacy, `§10` seat naming,
 `Appendix C` replay) were derived and the `§1.1` seat-spinner cite was re-pointed
-at the line the hotseat control pushed it to. The CLI citations were re-derived a second
+at the line the hotseat control pushed it to. The `§9` cites were re-derived again
+when the gated log/status redaction landed: it inserted a redaction block into
+`main.gd`, which shifted every `main.gd` line below it, so all of them — including
+the ones in `§1` and `§10` — were re-pointed by content. The CLI citations were re-derived a second
 time when the command engine moved out of `cli.gd` into `CliSession`
 (`scripts/cli/cli_session.gd`), which is where the headless CLI's rules live now:
 both front ends print the same `cli_session.gd` output, so a line range there is
@@ -42,8 +45,8 @@ banked points carry across rounds.
 | Constraint | Value | Source |
 |---|---|---|
 | Minimum seats | 2 | `game_state.gd:54` (`assert(player_names.size() >= 2)`) |
-| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:269-271`; UI seat spinner 2–8, default 3, `main.gd:149` |
-| Humans sharing one device (UI) | 1 by default, up to 4 on the menu (the CLI allows up to 7), chosen at the menu; two or more turn on the pass-device gate of `§9` | `main.gd:273-280` and `main.gd:314-315` |
+| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:269-271`; UI seat spinner 2–8, default 3, `main.gd:153` |
+| Humans sharing one device (UI) | 1 by default, up to 4 on the menu (the CLI allows up to 7), chosen at the menu; two or more turn on the pass-device gate of `§9` | `main.gd:277-284` and `main.gd:318-319` |
 | Teams | None — every seat plays for itself | `player.gd` holds one `total_score` per seat |
 
 Every rule below is seat-count agnostic; only the dealer rotation (`§3.2`) and
@@ -499,12 +502,12 @@ winner finishes around 208 points (`Appendix A.3`).
 ## 9. Passing the device: hotseat hand privacy
 
 Two or more humans may share one machine. The menu's Humans control offers 1 (vs
-bots), 2, 3 and 4 (`_humans_option()`, `main.gd:273-280`); START reads it as a
-1-based count and clamps that count to the seat total (`main.gd:314-315`), and
+bots), 2, 3 and 4 (`_humans_option()`, `main.gd:277-284`); START reads it as a
+1-based count and clamps that count to the seat total (`main.gd:318-319`), and
 hotseat is in force exactly when the count reaches two (`_hotseat()`,
-`main.gd:843-844`). The seats are named `Player 1…h` first and `Bot 1…k` after
-(`seat_names()`, `main.gd:346-356`), and a seat is bot-driven exactly when its name
-carries the `Bot` prefix (`bot_named()`, `main.gd:885-889`).
+`main.gd:982-983`). The seats are named `Player 1…h` first and `Bot 1…k` after
+(`seat_names()`, `main.gd:350-360`), and a seat is bot-driven exactly when its name
+carries the `Bot` prefix (`bot_named()`, `main.gd:1024-1028`).
 
 **This is a frontend rule, not an engine rule.** `GameState` has no notion of who
 is holding the device and cannot be told: the engine sees the same calls whatever
@@ -513,62 +516,95 @@ the mix of seat kinds. The headless CLI likewise prints every seat's row on
 What binds the table is the pass-device gate, and the gate itself mutates no game
 state at all.
 
-**The invariant, as the UI implements it.** A human seat's cards are drawn in
-exactly one place — the hand area at the bottom of the table — and that area shows
-a hand only for the human who holds the device, only after that human pressed
-READY for this seat. Everywhere else a human seat is always face down. Bot seats
-are the deliberate exception: their rows stay open, as they have always been in
-this UI.
+**The invariant, as the UI implements it.** A human seat's cards are drawn face-up
+in exactly one place — the hand area at the bottom of the table — and that area
+shows a hand only for the human who holds the device, only after that human pressed
+READY for this seat. Everywhere else a human seat is always face down, and the two
+places the game *names* a card in prose — the event-log panel and the one-line
+status flash — are redacted to any seat that is not on the clock, as the lower half
+of this section describes. Bot seats are the deliberate exception: their rows and
+their log lines stay open, as they have always been in this UI.
 
 The gate is armed by a change of custody, not by a button press alone.
-`refresh()` runs `_sync_ready_gate()` before it draws anything (`main.gd:561-564`),
+`refresh()` runs `_sync_ready_gate()` before it draws anything (`main.gd:565-568`),
 and that function tracks the seat on the clock — a plain `TURN` or an unresolved
-`ACTION_PENDING` both count (`_on_the_clock()`, `main.gd:866-869`) — against the
+`ACTION_PENDING` both count (`_on_the_clock()`, `main.gd:1005-1008`) — against the
 seat already shown: when the two differ and the new one is human, the seat is
-`shown_seat` and the READY press is owed (`main.gd:852-863`). A bot seat,
+`shown_seat` and the READY press is owed (`main.gd:991-1002`). A bot seat,
 `ROUND_END` and `GAME_OVER` are not handoffs, so they disarm the gate and leave
-the hand area empty on their own (`main.gd:852-863`). `_gate_on()` is the single
-test every one of the paths below asks (`main.gd:847-849`).
+the hand area empty on their own (`main.gd:991-1002`). `_gate_on()` is the single
+test every one of the paths below asks (`main.gd:986-988`).
 
 | While the gate is on | What the screen does | Source |
 |---|---|---|
-| Hand area | no card views at all; one note `[ hand hidden — %s has not pressed READY ]` naming the incoming seat | `_rebuild_my_row()`, `main.gd:698-707` |
-| Hand area's own score line | blanked (the outgoing seat's `round / total` line does not linger) | `main.gd:706` |
-| Centre readouts | the pass banner only — the incoming seat's `Total / round so far` and its bust risk are both blanked, because both are read off a row that is hidden | `_refresh_center()`, `main.gd:666-672` |
-| HIT and STAY | disabled, so an over-eager press cannot act for the next player | `main.gd:571-576` |
-| Opponents row | the seat on the clock is never repeated there while its hand is on screen, and a seat whose hand is *not* on screen is listed face down | `_rebuild_opponents()`, `main.gd:588-600` |
-| Which hand the area would show | none: `-1` while the READY press is owed | `_hand_seat()`, `main.gd:714-722` |
-| The incoming player's card faces | never drawn outside the hand area: every human seat is face down in the row | `_hide_hand()`, `main.gd:725-731`, `main.gd:641-646` |
+| Hand area | no card views at all; one note `[ hand hidden — %s has not pressed READY ]` naming the incoming seat | `_rebuild_my_row()`, `main.gd:709-718` |
+| Hand area's own score line | blanked (the outgoing seat's `round / total` line does not linger) | `main.gd:717` |
+| Centre readouts | the pass banner only — the incoming seat's `Total / round so far` and its bust risk are both blanked, because both are read off a row that is hidden | `_refresh_center()`, `main.gd:677-683` |
+| HIT and STAY | disabled, so an over-eager press cannot act for the next player | `main.gd:582-587` |
+| Opponents row | the seat on the clock is never repeated there while its hand is on screen, and a seat whose hand is *not* on screen is listed face down | `_rebuild_opponents()`, `main.gd:599-611` |
+| Which hand the area would show | none: `-1` while the READY press is owed | `_hand_seat()`, `main.gd:725-733` |
+| The incoming player's card faces | never drawn outside the hand area: every human seat is face down in the row | `_hide_hand()`, `main.gd:736-742`, `main.gd:652-657` |
+| Event-log panel | every line already written is re-painted from the engine's own text against this frame, so a hidden seat's card faces print `a card` and the numbers that would name its hand are degraded (the rules follow this table) | `_sync_log()`, `main.gd:755-782`; `_redact_log_line()`, `main.gd:798-827` |
+| One-line status | emptied — the hand-off shows only the pass banner, so no draw flash of the seat that just ended survives into it | `message_label.text`, `main.gd:569-575` |
 
 READY is the only way through, and passing through it is what puts the hand on
-screen: `_on_ready()` clears the flag and re-renders (`main.gd:872-876`), after
+screen: `_on_ready()` clears the flag and re-renders (`main.gd:1011-1015`), after
 which the hand area draws that seat's cards and its `round / total` line
-(`main.gd:708-711`) and the centre readouts are filled in (`main.gd:673-674`).
+(`main.gd:719-722`) and the centre readouts are filled in (`main.gd:684-685`).
 
-**What a player can still see while the gate is on.** The gate hides hands and
-derived readouts, not the scoreboard or the record: every seat's name, running
-`Total` and status line (`in play`, `banked n`, `BUST`, plus the `+parachute` and
-`+OVERDRAW` markers) stay on their panels (`main.gd:624-638`); the *number* of
-cards in each face-down human hand is shown as `hidden (n)` (`main.gd:641-646`);
-bot rows are visible card for card (`main.gd:729-731`); the round and deck
-counters are refreshed first (`main.gd:565-566`); the last action message stays up
-(`main.gd:791-800`); and the event log is never hidden or filtered
-(`_sync_log()`, `main.gd:744-757`), so every line the engine wrote — including
-each seat's `"%s draws %s"` (`game_state.gd:130-133`) — is readable at the handoff.
-That is consistent with the game rather than an exception to it: rows are face-up
-(`§1`) and every draw is announced, so a hotseat hand is not secret information,
-and what the gate protects is the order of disclosure — nobody sees the next
-seat's row assembled before that seat is on the clock, and no row lingers on
-screen while the device changes hands.
+**What a player can still see while the gate is on.** The scoreboard stays honest:
+every seat's name, running `Total` and status line (`in play`, `banked n`, `BUST`,
+plus the `+parachute` and `+OVERDRAW` markers) stay on their panels
+(`main.gd:635-649`); the *number* of cards in each face-down human hand is shown as
+`hidden (n)` (`main.gd:652-657`); bot rows are visible card for card
+(`main.gd:740-742`); and the round and deck counters are refreshed first
+(`main.gd:576-577`). The record — which the gate used to leave wide open — is now
+redacted while it is up. Each check below is about the frame being painted, not the
+engine: `state.log` is never mutated, so the CLI transcript (`§10`) stays
+byte-identical and `docs/images/05-hotseat-ready.png` may lag this behaviour until
+the next recapture.
 
-**The gate is display-level, by construction.** The action handlers test the phase
-and nothing else (`_on_hit()`, `main.gd:784-786`); what makes them unreachable is
-that `refresh()` disables the only two controls wired to them while the gate is on
-(`main.gd:571-576`, wiring at `main.gd:485-487`). There is no keyboard route to a
-draw. A scripted press of a handler therefore bypasses the gate — which is exactly
-what `scripts/tools/capture_shots.gd` does to photograph the gated table
-(`_build_hotseat()`, `scripts/tools/capture_shots.gd:214-226`, the source of
-`docs/images/05-hotseat-ready.png`).
+The redaction rules, applied **only while `_gate_on()`** and only to a line whose
+owning seat is neither a bot nor the human on the clock (that seat's lines, and the
+bot's, render verbatim):
+
+| Engine line | Painted while the seat is hidden | Leaked |
+|---|---|---|
+| `X draws C` / `X is forced to draw C` / `X discards opening C` / `X BUSTS on C!` | `X draws a card` (the trailing `!` is kept) | the drawn face |
+| `X spends the Parachute on a duplicate C` | `X spends the Parachute on a duplicate card` | the eaten face |
+| `X's forced draw flips C — discarded, no effect` | `X's forced draw flips a card — discarded, no effect` | the turned-up face |
+| `X drops the Anchor` / `X drops the Squall` | `X drops the action` | which action card X held |
+| `X holds a Parachute` | `X holds a bonus card` | a specific held card |
+| `X stays with N` | `X stays` | `N` is `round_score()`, a sum over the row |
+| `X loses the round (N lost)` | `X loses the round` | `N` is that same sum |
+| `X banks N (total M)` | `X banks their round (total M)` | `N`; the running total `M` is public |
+| `X anchors Y — forced to bank N` | `X anchors Y — forced to bank their round` | `N`, judged on the *target* Y |
+
+Card faces are matched in their structural slot (the single token that follows
+`draws`/`BUSTS on`/…) rather than by a global substring swap, so a card whose face
+is digits never corrupts an unrelated number on the same line — `X draws 4 —
+reaches 24` redacts to `X draws a card — reaches 24`, keeping `24`. Events that
+name no private face are left alone: `X hits Y with Squall!`, `X hits OVERDRAW!
+(+15 …)` (whose `+OVERDRAW` is on the rival panel anyway) and `*** X WINS with N!
+***` (a game-over total, and the gate is off there), as are the `--- Round …` and
+`New game: …` headers. Redaction is keyed to the gate alone: once the next seat
+presses READY and is on the clock, the panel returns to the engine's own text for
+that frame. This matches the contract `§1` already sets — rows are face-up and every
+draw is announced — so a hotseat hand is not secret information; what the gate
+protects is the *order* of disclosure, that nobody reads the previous seat's hand
+off the record while the device is in transit.
+
+**The gate is a display rule, enforced twice.** The action handlers now test the
+gate first and then the phase: `_on_hit()` returns the moment the gate is up
+(`_gate_on()`, `main.gd:920-921`), exactly as `_on_stay()` does (`main.gd:944-945`),
+and `refresh()` additionally disables the only two controls wired to them
+(`main.gd:582-587`, wiring at `main.gd:489-491`). There is no keyboard route to a
+draw, and a scripted press of a handler is now inert while the gate is up — which
+the UI smoke asserts directly, calling `_on_hit()` on a gated frame and checking the
+deck does not move (`scripts/tools/ui_smoke.gd`). `scripts/tools/capture_shots.gd`
+photographs the gated table straight from START (`_build_hotseat()`,
+`scripts/tools/capture_shots.gd:214-226`, the source of
+`docs/images/05-hotseat-ready.png`), so it never relied on a gated handler press.
 
 **Verified** on a 2-human + 1-bot table, headless on Godot 4.8, one step per
 frame: the frame after START shows `Pass to Player 1 — press READY to continue`
@@ -577,10 +613,13 @@ face down as `hidden (1)`, the bot's opening `11` face up, and `Total 0` on all
 three panels; READY puts Player 1's own card in the hand area with its
 `round / total` line and drops Player 1 out of the opponents row; after Player 1
 stays, the very next frame is gated for Player 2 with Player 1 back in the row as
-`banked 7` and `hidden (1)`, and with `info_scores` and `risk_label` empty. At
-`ROUND_END` the gate is disarmed, the hand area is empty, and all three panels
-report their round result. Round 2 re-arms the gate on the new dealer before that
-seat's first turn.
+`banked 7` and `hidden (1)`, and with `info_scores` and `risk_label` empty. On that
+gated frame the event log paints Player 1's finished draw as `Player 1 draws a card`
+and the status line is empty, while the engine's own `state.log` still reads
+`Player 1 draws <face>`; the revealed Player 2 frame shows the same line in full
+again. At `ROUND_END` the gate is disarmed, the hand area is empty, and all three
+panels report their round result. Round 2 re-arms the gate on the new dealer before
+that seat's first turn.
 
 ## 10. Naming a seat in the CLI
 
@@ -616,7 +655,7 @@ matched against the **full** seat name, case-insensitively (`cli_session.gd:348-
 Quoting is therefore **required** for a name containing a space — which in the CLI
 means every name, since `Human %d` and `Bot %d` are both two words — and
 **optional** for an index. A single-word name needs no quotes, and `seat_names()`
-does produce one, `You` on a one-human table (`main.gd:346-356`); no CLI seat name
+does produce one, `You` on a one-human table (`main.gd:350-360`); no CLI seat name
 is ever single-word (`cli_session.gd:272-276`).
 
 **Error behavior.** With no pending action the command is refused before the target
@@ -648,7 +687,7 @@ unknown command '2' — type 'help'
 
 The UI is not affected by any of this: its action prompt is one button per legal
 target, wired to the seat **index**, so a name never has to be typed
-(`main.gd:681-688`).
+(`main.gd:692-699`).
 
 ---
 
@@ -837,8 +876,8 @@ prints that same row; two runs of the 5-game batch are byte-identical.
 moment the game starts (`game_state.gd:64`) and the log is a command away: `new
 1 2 0` followed by `log 30` prints, e.g., `New game: Human 1, Bot 1, Bot 2 (seed
 1798618001)` (`cli_session.gd:640-647`) — and that seed then replays the deal.
-The GUI is the same story: its seed field takes `0` for random (`main.gd:155-156`)
-and passes it straight to the engine (`main.gd:317-320`), whose log line names the
+The GUI is the same story: its seed field takes `0` for random (`main.gd:159-160`)
+and passes it straight to the engine (`main.gd:321-324`), whose log line names the
 seed that was actually used. What a seed does **not** replay is a human's
 decisions — a hotseat or CLI-human game re-deals identically but the play is
 whatever the players choose, so only `autoall` and `sim` transcripts are complete
