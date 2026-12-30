@@ -103,8 +103,19 @@ godot --path .          # or open project.godot in the editor and press F5
 
 Pick the number of seats (2–8), how many of them are humans sharing this device
 (1 = you against bots, which is the default), set a seed (0 = random) and press
-**START**. Bots play themselves with a short delay so turns stay readable; "How
-to play" opens the rules as a card on the menu, and **Close** puts the menu back.
+**START** — or press Enter, which takes the menu's own START button when nothing has
+focus and no game is running. Bots play themselves with a short delay so turns stay
+readable; "How to play" opens the rules as a card on the menu, and **Close** puts the
+menu back. Those four menu choices are kept for the next run, in
+`user://overdraw.cfg` (Godot's per-user data folder: on Linux
+`~/.local/share/godot/app_userdata/Overdraw/`); delete that file to start over from
+the defaults, and if it is ever unreadable the menu just uses the defaults.
+
+At the table, **Space draws** (HIT) and **Enter** does the one thing the screen is
+asking for — READY at a hand-off, then NEXT ROUND at the end of a round, then bank
+(STAY). Both keys go through the same handlers as the buttons, so a turn that is not
+yours is not yours by keyboard either, and a key press aimed at a control you are
+focused on (a button, or the seed field you are typing in) stays with that control.
 Local hotseat (pass-and-play) for 2-4 players: the table shows only the hand of
 the player whose turn it is and asks for a READY press every time the device
 changes hands; while that hand-off is up, the event log and status line hide the

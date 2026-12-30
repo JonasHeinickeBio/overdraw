@@ -112,6 +112,16 @@ With one local human the UI names that seat `You`; as soon as the menu's
 hand on screen is the one belonging to the human holding the device, and every
 change of hands stops at a "Pass to Player N — press READY" gate before that
 player's turn is drawn.
+
+Two more UI contracts a change has to keep. The menu's four settings (Players,
+Humans, Seed, Sound) are the only thing `main.gd` persists: written at START to
+`user://overdraw.cfg`, read back at `_ready()`, and an unreadable or unusable file
+falls back to the built defaults without printing anything (a `ConfigFile` parse error
+on stderr fails the gate's GUI stages). And the keyboard — Space draws, Enter takes
+whatever the screen is offering — reaches the engine only by calling the same `_on_*`
+handler its button is wired to, so the pass-gate guard inside those handlers covers a
+key press too; `_key_is_taken()` stands the layer down when a focused control has to
+answer the press itself. `docs/RULES.md §12` is the rule version of both.
 `ui_smoke.gd` asserts the `You` / `Bot 1..N` spelling and
 `tests/test_hotseat_ui.gd` pins `seat_names()` and `bot_named()`, so the two
 frontends cannot drift apart silently.

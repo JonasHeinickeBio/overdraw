@@ -115,6 +115,8 @@ func _ready() -> void:
 	table_root.visible = false
 	_build_bot_timer()
 	sound = _build_sound(bg)
+	# Last, so a remembered "sound on" can reach the helper it belongs to.
+	_load_menu_settings()
 
 
 # ---------------------------------------------------------------- menu
@@ -317,6 +319,7 @@ func _on_start() -> void:
 	# (which presses it) always gets the single-human table it asserts on.
 	humans = 1 if bots_check.button_pressed else humans_option.selected + 1
 	humans = clampi(humans, 1, total)
+	_save_menu_settings()
 	shown_seat = -1
 	awaiting_ready = false
 	win_sound_played = false
@@ -1075,3 +1078,197 @@ func _on_bot_timer() -> void:
 func _bot_for(idx: int) -> Bot:
 	var profiles := [Bot.Profile.RECKLESS, Bot.Profile.BALANCED, Bot.Profile.CAUTIOUS]
 	return Bot.from_profile(profiles[idx % profiles.size()])
+
+
+# ---------------------------------------------------------------- menu settings
+#
+# What the menu was set to is what the next run opens with: seats, humans, seed
+# and the Sound switch, in one ConfigFile under `user://` (docs/RULES.md §1.1).
+# The four menu controls are the whole of it — a game in progress is never stored
+# here, and the engine still has exactly one home in `GameState`.
+
+const SETTINGS_PATH := "user://overdraw.cfg"
+const SETTINGS_SECTION := "menu"
+
+## The file this UI reads at `_ready` and writes at START. `scripts/tools/ui_smoke.gd`
+## and `tests/test_ui_settings.gd` point it at a scratch path before adding the
+## scene to the tree, so the gate neither reads nor overwrites what the player left
+## behind — which is what lets the smoke assert the *first-run* defaults at all.
+var settings_path := SETTINGS_PATH
+
+
+## Apply the remembered settings to the menu's own controls. A file that is
+## missing, empty, malformed, or holds a value of the wrong type is not an error:
+## every control keeps the default it was built with, which is exactly what a first
+## run shows (players 3, humans 1, seed 0, sound off).
+func _load_menu_settings() -> void:
+	var text := _settings_text()
+	if text == "":
+		return  # nothing readable: the shipped defaults stand
+	var cfg := ConfigFile.new()
+	if cfg.parse(text) != OK:
+		return
+	# A SpinBox clamps its own value, so a hand-edited `players=99` comes back as
+	# the 8 the seat limit allows. The humans count has no such range: it is turned
+	# into an option index and clamped by hand, because `OptionButton.select()` out
+	# of range is an engine error rather than a no-op.
+	players_spin.value = _remembered_int(cfg, "players", int(players_spin.value))
+	seed_spin.value = _remembered_int(cfg, "seed", int(seed_spin.value))
+	var humans := _remembered_int(cfg, "humans", humans_option.selected + 1)
+	humans_option.select(clampi(humans - 1, 0, humans_option.item_count - 1))
+	var on := _remembered_bool(cfg, "sound", sound_toggle.button_pressed)
+	if on != sound_toggle.button_pressed:
+		# Setting the switch is what calls `_on_sound_toggled`, the same route a
+		# press takes, so the helper never disagrees with the control beside it.
+		sound_toggle.button_pressed = on
+
+
+## Write the four menu values. START is the one moment the UI knows the player
+## meant what the controls showed; a file this run cannot write is not a reason to
+## stop the game, so `save()`'s error code is deliberately not acted on.
+func _save_menu_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value(SETTINGS_SECTION, "players", int(players_spin.value))
+	cfg.set_value(SETTINGS_SECTION, "humans", humans_option.selected + 1)
+	cfg.set_value(SETTINGS_SECTION, "seed", int(seed_spin.value))
+	cfg.set_value(SETTINGS_SECTION, "sound", sound_toggle.button_pressed)
+	cfg.save(settings_path)
+
+
+## The text of `settings_path`, or "" when there is no readable file, or its contents
+## are not shaped like something `_save_menu_settings` could have written.
+##
+## The shape check is what keeps a corrupt file quiet, and it is load-bearing rather
+## than paranoid: `ConfigFile.load` prints its own `ERROR: ConfigFile parse error ...`
+## to stderr (measured on 4.8), and `tools/check.sh` fails its GUI stages on any ERROR
+## line. So a file the player cannot have meant — one opened in an editor and typed
+## into, or truncated mid-write — would otherwise fail a build instead of falling back
+## to the defaults. A value here is only allowed to be what `save()` of these four keys
+## can produce, or what a hand edit of them can parse: a comment line, a blank, a
+## `[section]` header, or `key=` followed by an int, a float, `true`/`false`, or one
+## quoted string. Anything else is read as no file at all. A quoted value passes: it
+## parses cleanly, and `_remembered_int` and `_remembered_bool` are what turn it back
+## into "no value".
+func _settings_text() -> String:
+	if not FileAccess.file_exists(settings_path):
+		return ""
+	var f := FileAccess.open(settings_path, FileAccess.READ)
+	if f == null:
+		return ""
+	var text := f.get_as_text()
+	f.close()
+	for raw in text.split("\n"):
+		var line := raw.strip_edges()
+		if line == "" or line.begins_with(";"):
+			continue
+		if line.begins_with("["):
+			# A section header: non-empty, closed, and not itself carrying a quote.
+			if not line.ends_with("]") or line.length() < 3 or line.contains("\""):
+				return ""
+			continue
+		var eq := line.find("=")
+		if eq < 1:
+			return ""  # neither a header nor a key
+		var v := line.substr(eq + 1).strip_edges()
+		if v.is_valid_int() or v.is_valid_float() or v == "true" or v == "false":
+			continue
+		if v.length() > 1 and v.begins_with("\"") and v.ends_with("\"") \
+				and not v.substr(1, v.length() - 2).contains("\""):
+			continue  # one quoted string, quotes and all
+		return ""
+	return text
+
+
+## The remembered int for `key`, or `fallback`. The type test is not fussiness: a
+## hand-edited `players="abc"` reads back as a String, and assigning that to a
+## SpinBox value is a runtime error.
+func _remembered_int(cfg: ConfigFile, key: String, fallback: int) -> int:
+	var v: Variant = cfg.get_value(SETTINGS_SECTION, key, fallback)
+	return int(v) if (v is int or v is float) else fallback
+
+
+## The remembered bool for `key`, or `fallback` for any other type.
+func _remembered_bool(cfg: ConfigFile, key: String, fallback: bool) -> bool:
+	var v: Variant = cfg.get_value(SETTINGS_SECTION, key, fallback)
+	return bool(v) if v is bool else fallback
+
+
+# ---------------------------------------------------------------- keyboard
+#
+# Space draws, Enter banks: the two keys a player actually wants on a table that
+# already says "HIT (draw)" and "STAY (bank)". Every route below goes through the
+# same handler the on-screen button is wired to, so the guards those handlers carry
+# — the pass-device gate first, then the phase — are in force for a key press
+# exactly as they are for a click. There is no second path into the engine, which
+# is the point: `docs/RULES.md` §9's rule that a gated frame cannot act for the
+# next player holds for the keyboard because the keyboard asks the same question.
+#
+# `_unhandled_input`, not `_gui_input`, and that is measured rather than stylistic
+# (Godot 4.8, headless):
+#   * `_gui_input` is only called for the control that owns the event, and this
+#     root Control is not in the focus chain at all (`focus_mode` NONE), so a key
+#     press would never reach it here;
+#   * a focused text field takes Enter always, and Space whenever the event carries
+#     the text an OS sends — which is what makes typing a seed (a `SpinBox` wraps a
+#     `LineEdit`) safe before this layer says anything;
+#   * a focused, enabled `Button` is the one control that fires its own `pressed`
+#     on Space/Enter *and* leaves the key unhandled, so `_key_is_taken` answers for
+#     it. Without that the press a player aims at a focused HIT would draw twice.
+
+## The two table keys, plus Enter on the menu's START. Echoes (a held key) are
+## dropped: they would repeat a draw one frame after the press the player meant.
+func _unhandled_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo or _key_is_taken():
+		return
+	if not table_root.visible:
+		# The menu screen: only Enter, only while the start body is what the menu is
+		# showing (the rules card replaces it), and only while no game is running —
+		# the UI has no way back to the menu, so this cannot restart one.
+		if state == null and not rules_panel.visible \
+				and (k.keycode == KEY_ENTER or k.keycode == KEY_KP_ENTER):
+			accept_event()
+			_on_start()
+		return
+	match k.keycode:
+		KEY_SPACE:
+			if not hit_button.disabled:
+				accept_event()
+				_on_hit()
+		KEY_ENTER, KEY_KP_ENTER:
+			_accept_key()
+
+
+## Enter is "the one thing this screen is asking for", in the order the table asks
+## for it: take the device, then play on, then bank. Space is never on this list:
+## a wrong draw cannot be undone, so the destructive key needs its own binding.
+func _accept_key() -> void:
+	if _gate_on() and ready_button.visible:
+		accept_event()
+		_on_ready()
+	elif next_button.visible:
+		# `refresh()` shows this button at `ROUND_END` and only there, and it
+		# disables HIT and STAY with the same phase test, so being reached at all
+		# means next round is the only action on offer.
+		accept_event()
+		_on_next_round()
+	elif not stay_button.disabled:
+		accept_event()
+		_on_stay()
+
+
+## True when the focused control owns this key press and has to answer it itself.
+func _key_is_taken() -> bool:
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus == null or not focus.is_visible_in_tree():
+		return false
+	if focus is BaseButton:
+		# A live button acts on Space/Enter on its own (and for the table's four
+		# buttons that is the same handler this layer would call). A disabled one
+		# does neither, so its key comes back here.
+		return not (focus as BaseButton).disabled
+	# The text fields. The engine already keeps their Enter, and a real
+	# text-carrying Space, out of unhandled input; stating the rule here is what
+	# keeps a key event that arrives without text from firing a game action into a
+	# field the player is still typing a seed into.
+	return focus is LineEdit or focus is TextEdit
