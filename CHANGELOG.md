@@ -28,6 +28,19 @@ Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
   under PR #55) is a probe on the current GUT 9.7.1; scoped that sentence to the
   spike's six stable rows and flagged the 4.9-dev1 row as a separate probe, so the
   intro no longer contradicts the row it sits above. (#64)
+- The iterating tip offered `-gselect=scoring` as an alternative to `-gdir` and
+  `-gtest` for running part of the suite. It cannot be one: `-gselect` filters
+  script names inside directories GUT was already told about, so that command line
+  as written collects nothing and GutRunner aborts with "You do not have any
+  directories configured" (measured on the pinned pair — exit 1, zero scripts).
+  Reworded, and recorded the two discovery-scope facts an audit of every GUT
+  invocation in the repo settled from the vendored source and by running it:
+  `gut_cmdln` has no default test directory (`gut_config.gd`'s `dirs` default is
+  `[]`; `GutRunner.run_tests` refuses to run instead of scanning the project, and
+  `gut.gd` excludes `res://addons/gut` from any directory scan), and a command-line
+  `-gdir` replaces a `.gutconfig.json` `dirs` entry rather than merging with it, so
+  the pin in `tools/check.sh` scopes stage 3 whatever a config file says. Docs only
+  — every GUT call site already pinned `res://tests`, so no gate changed. (#66)
 
 ## [0.2.2] - 2026-12-30
 
