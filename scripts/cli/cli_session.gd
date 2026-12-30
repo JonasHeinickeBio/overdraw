@@ -54,6 +54,12 @@ commands:
                                round ends)
   autoall                      bot-play every seat (human included), rounds too,
                                until the game is over
+  profile <seat> <profile>     play that seat with the given bot profile
+                               (reckless|balanced|cautious) from its next decision
+  matchup <profileA> <profileB> <games> [seed]
+                               run N two-player bot games, A versus B, swapping
+                               the dealer seat every game, and report the
+                               head-to-head
   sim <games> <bots> [seed] [fmt] run N bot-only games, report results; fmt
                                 = csv|jsonl also prints per-game stats
   log [n]                      show last n log lines (default 15)
@@ -66,7 +72,8 @@ commands:
 ## ends and the next begins when the arguments were not quoted.
 const COMMAND_WORDS := [
 	"new", "status", "hit", "h", "stay", "s", "action", "drop", "next",
-	"auto", "autoall", "sim", "log", "json", "help", "quit", "q", "exit",
+	"auto", "autoall", "profile", "matchup", "sim", "log", "json", "help",
+	"quit", "q", "exit",
 ]
 
 ## Argument slots each command has after its own word (a command that takes no
@@ -75,7 +82,11 @@ const COMMAND_WORDS := [
 ## command — `drop` is the target — and not `action` followed by `drop`.
 ## `sim` reserves a fourth slot for the optional export format (`csv`/`jsonl`),
 ## a word that follows its three integer arguments — see EXPORT_WORDS.
-const ARG_MAX := {"new": 3, "sim": 4, "log": 1, "action": 1, "json": 1}
+## `matchup` is in NUMERIC_ARGS: its two profile words are pinned by ARG_WORDS and
+## the other two slots are integers, so no slot is free-form.  `profile` is not,
+## like `action`: its first slot is a seat, and a seat name can be any word.
+const ARG_MAX := {"new": 3, "sim": 4, "profile": 2, "matchup": 4, "log": 1,
+	"action": 1, "json": 1}
 
 ## Commands whose arguments are all integers.  A command word is never an
 ## integer, so for these a command word always begins the next command:
@@ -83,7 +94,9 @@ const ARG_MAX := {"new": 3, "sim": 4, "log": 1, "action": 1, "json": 1}
 ## argument is a seat name, and a name can be any word, `drop` included.
 ## `sim` is listed although its last slot is the export word: the splitter then
 ## accepts an integer or one of EXPORT_WORDS for it (see _is_argument).
-const NUMERIC_ARGS := ["new", "sim", "log"]
+## `matchup` is listed for the same reason: two profile words (PROFILE_WORDS)
+## then the integer `games` and optional `seed`, so a slot accepts either kind.
+const NUMERIC_ARGS := ["new", "sim", "matchup", "log"]
 
 ## Words `sim` accepts in its optional export-format slot, after the integers.
 ## The one-shot splitter will not let a bare `csv` or `jsonl` start a new command
@@ -92,19 +105,27 @@ const NUMERIC_ARGS := ["new", "sim", "log"]
 ## and so belongs to whatever command follows.
 const EXPORT_WORDS := ["csv", "jsonl"]
 
+## The three bot profiles, in `Bot.Profile` order, so an index in this list IS
+## the enum value (see `_profile_index`).  `profile` and `matchup` take these
+## words; `ARG_WORDS` uses them so an unrecognised word after `matchup` starts the
+## next command instead of being swallowed as its `games` slot.
+const PROFILE_WORDS := ["reckless", "balanced", "cautious"]
+
 ## Commands whose argument has to be one of a fixed set of words.  Without this
 ## `json` has one free-form slot and eats whatever follows it, so
 ## `cmd json status` would be a single `json status` command (which is not a
 ## setting) rather than the bare toggle followed by `status`.  Only `on`/`off`
 ## continue a `json` command.
-const ARG_WORDS := {"json": ["on", "off"]}
+## `profile` is absent on purpose: its first slot is a seat, which may be a name,
+## so both of its slots are free-form (like `action`'s).
+const ARG_WORDS := {"json": ["on", "off"], "matchup": PROFILE_WORDS}
 
 ## Commands that read or change the current game, so they print a JSON line when
-## `json` mode is on.  `help`, `json`, `sim` and the quit words are meta or run
-## their own games and stay human-prose only.
+## `json` mode is on.  `help`, `json`, `sim`, `matchup` and the quit words are meta
+## or run their own games and stay human-prose only.
 const JSON_COMMANDS := [
 	"new", "status", "hit", "h", "stay", "s", "action", "drop", "next",
-	"auto", "autoall", "log",
+	"auto", "autoall", "profile", "log",
 ]
 
 ## The two lines a REPL session prints before it reads anything.  Shared so both
@@ -121,6 +142,11 @@ const CAT_PATH := "/bin/cat"
 
 var state: GameState = null
 var json_mode := false  ## when true, game commands also print one JSON line (see CliReport)
+## Per-seat bot profile overrides for the game `state` holds, keyed by seat index,
+## each value a `Bot.Profile` (`_profile_index` turns a word into one).  Empty
+## means the deterministic rotation of `_bot_for`.  `_cmd_new` clears the dict: an
+## override belongs to a game instance, not to the process.
+var _profile_overrides := {}
 ## True once any command in this session reported an error (a bad argument, an
 ## unknown word, a phase that does not allow the move).  A front end uses it for
 ## its exit status; `cli.gd` keeps quitting 0 in `cmd` mode, the native route
@@ -242,6 +268,10 @@ func _handle(line: String) -> bool:
 			_cmd_auto(false)
 		"autoall":
 			_cmd_auto(true)
+		"profile":
+			_cmd_profile(parts)
+		"matchup":
+			_cmd_matchup(parts)
 		"sim":
 			_cmd_sim(parts)
 		"log":
@@ -274,6 +304,9 @@ func _cmd_new(parts: Array) -> void:
 		names.append("Human %d" % (i + 1))
 	for i in range(bots):
 		names.append("Bot %d" % (i + 1))
+	# A new table starts from the default profile rotation: an override set by
+	# `profile` belongs to the game it was typed into, not to this process.
+	_profile_overrides = {}
 	state = GameState.new()
 	state.start_game(names, seed_val)
 	_emit("Game started: %s" % ", ".join(names))
@@ -348,14 +381,7 @@ func _cmd_action(parts: Array) -> void:
 	var target := -1
 	var auto_selected := false
 	if parts.size() > 1:
-		if parts[1].is_valid_int():
-			target = parts[1].to_int()
-		else:
-			# `parts` came from split_words, so a quoted name (`"Bot 2"`) arrives
-			# as one part and can match a seat name that contains a space.
-			for i in range(state.players.size()):
-				if state.players[i].name.to_lower() == parts[1].to_lower():
-					target = i
+		target = _seat_index(state.players, String(parts[1]))
 	else:
 		target = Bot.choose_action_target(state, state.current)
 		auto_selected = true
@@ -436,7 +462,7 @@ func _cmd_auto(do_all: bool) -> void:
 
 func _bot_turn() -> void:
 	var idx := state.current
-	var bot := _bot_for(idx)
+	var bot := _bot_for(idx, _profile_overrides)
 	if bot.decide_hit(state, idx):
 		var r := state.hit()
 		var c: Card = r["card"]
@@ -469,12 +495,49 @@ func _bot_action() -> void:
 			_emit(line)
 
 
-static func _bot_for(idx: int) -> Bot:
-	## Deterministic profile per seat: rotates reckless/balanced/cautious.
-	## Static so the sim's pure play loop (_run_sim_game) can reach it without a
-	## live CLI session; the interactive handlers call it the same way.
+static func _bot_for(idx: int, overrides: Dictionary = {}) -> Bot:
+	## The bot for seat `idx`: the profile named in `overrides` when it holds one,
+	## otherwise the deterministic rotation reckless/balanced/cautious.  The
+	## interactive bot drivers pass the session's `_profile_overrides` (what
+	## `profile` sets); `sim` passes nothing, so its default table is the rotation,
+	## and `matchup` passes the two profiles it is comparing.  Static so the sim's
+	## pure play loop (`_run_sim_game`) can reach it without a live CLI session.
+	if overrides.has(idx):
+		return Bot.from_profile(overrides[idx])
 	var profiles := [Bot.Profile.RECKLESS, Bot.Profile.BALANCED, Bot.Profile.CAUTIOUS]
 	return Bot.from_profile(profiles[idx % profiles.size()])
+
+
+func _cmd_profile(parts: Array) -> void:
+	## Override the bot profile used for one seat of the current game.  The override
+	## is read on every decision (`_bot_turn` passes `_profile_overrides` to
+	## `_bot_for`), so it takes effect from that seat's next decision rather than
+	## undoing anything already on the table, and `_cmd_new` clears it with the game
+	## it belonged to.
+	if state == null:
+		_fail("no game — use 'new 1 2' first")
+		return
+	if parts.size() < 3:
+		_fail("usage: profile <seat> <reckless|balanced|cautious>")
+		return
+	var seat := _seat_index(state.players, String(parts[1]))
+	if seat < 0 or seat >= state.players.size():
+		_fail("bad seat — seat indices are: %s" % _seat_indices())
+		return
+	var name := state.players[seat].name
+	if not name.begins_with("Bot"):
+		# The same `Bot`-prefix test `auto` uses to decide who is bot-driven, so a
+		# human seat cannot be quietly handed to a bot.
+		_fail("seat %d is a human (%s) — 'profile' only drives bot seats" % [seat, name])
+		return
+	var prof := _profile_index(String(parts[2]))
+	if prof < 0:
+		_fail("bad profile — profiles are: %s" % ", ".join(PROFILE_WORDS))
+		return
+	var was := int(_profile_overrides.get(seat, seat % PROFILE_WORDS.size()))
+	_profile_overrides[seat] = prof
+	_emit("Seat %d (%s) will play %s (was %s) from its next decision." % [
+		seat, name, PROFILE_WORDS[prof], PROFILE_WORDS[was]])
 
 
 func _cmd_sim(parts: Array) -> void:
@@ -517,10 +580,8 @@ func _cmd_sim(parts: Array) -> void:
 				scores_total += p.total_score
 		if not fmt.is_empty():
 			rows.append(row)
-	_emit("sim: %d games (%d completed), %d bots — avg %.1f rounds, avg %.0f pts/player" % [
-		games, completed, bots,
-		float(rounds_total) / float(maxi(1, completed)),
-		float(scores_total) / float(maxi(1, completed * bots))])
+	_emit(_summary_line("sim", games, completed, bots, rounds_total, scores_total,
+		"%d bots" % bots))
 	for i in range(bots):
 		_emit("  Bot %d: %d wins" % [i + 1, wins.get(i, 0)])
 	# Machine-readable block, printed after the human summary so the summary stays
@@ -530,15 +591,81 @@ func _cmd_sim(parts: Array) -> void:
 			_emit(line)
 
 
+func _cmd_matchup(parts: Array) -> void:
+	## Head-to-head between two bot profiles: `games` two-player, bot-only games,
+	## profileA versus profileB, reported per *side* rather than per seat because
+	## the seats swap.  Runs its own games off its own seed base, exactly like
+	## `sim`, so the session's current game (if there is one) is untouched, and it
+	## prints no csv/jsonl tail: the point is the comparison, not the export.
+	var prof_a := _profile_arg(parts, 1)
+	var prof_b := _profile_arg(parts, 2)
+	var games := _int_arg(parts, 3, 0)  # 0 is out of bounds, so `games` is required
+	var seed_val := _int_arg(parts, 4, 0)
+	if prof_a < 0 or prof_b < 0 or games < 1 or games > 200:
+		_fail("usage: matchup <profileA> <profileB> <games 1-200> [seed]")
+		return
+	# One base, offset per game, for the same reason `sim` does it (see `_cmd_sim`):
+	# passing 0 to `start_game` per game would reseed from the clock every time.
+	var base: int = seed_val if seed_val != 0 else Time.get_unix_time_from_system()
+	var wins := [0, 0]  ## wins per side, by input order: 0 = profileA, 1 = profileB
+	var dealt := [0, 0]  ## games each side held the dealer seat
+	var completed := 0  ## games that actually reached GAME_OVER
+	var rounds_total := 0
+	var scores_total := 0
+	for g in range(games):
+		# Even games give the dealer seat to A, odd games to B (see
+		# `_matchup_overrides`), so an odd `games` leaves A one game up on it —
+		# which is why the report prints the split rather than claiming it is even.
+		var seat_a := 0 if g % 2 == 0 else 1
+		var overrides := _matchup_overrides(prof_a, prof_b, g)
+		var names: Array[String] = ["Bot 1", "Bot 2"]  # same 1-based names as `new`
+		var s := GameState.new()
+		s.start_game(names, base + g)
+		# `_run_sim_game` plays the whole game out and mutates `s` to GAME_OVER
+		# (or leaves it short, when the guard fires); the row it returns is what
+		# `sim` exports, and matchup only wants the finished state, so ignore it.
+		_run_sim_game(s, base + g, overrides)
+		dealt[seat_a] += 1
+		if s.phase != GameState.Phase.GAME_OVER:
+			continue
+		completed += 1
+		rounds_total += s.round_number
+		for p in s.players:
+			scores_total += p.total_score
+		wins[0 if s.winner == seat_a else 1] += 1
+	# The averages, rounding and wording are `sim`'s (`_summary_line`); only the
+	# table field differs, and it names the profiles in input order.
+	_emit(_summary_line("matchup", games, completed, 2, rounds_total, scores_total,
+		"A=%s vs B=%s" % [PROFILE_WORDS[prof_a], PROFILE_WORDS[prof_b]]))
+	_emit("  A (%s): %d wins" % [PROFILE_WORDS[prof_a], wins[0]])
+	_emit("  B (%s): %d wins" % [PROFILE_WORDS[prof_b], wins[1]])
+	_emit("  drawn/unfinished: %d" % (games - completed))
+	_emit("  seat swap: A dealt %d games, B dealt %d (odd games flip the sides)" % [
+		dealt[0], dealt[1]])
+	_emit("  seed: %d" % base)
+
+
+static func _matchup_overrides(prof_a: int, prof_b: int, game: int) -> Dictionary:
+	## Who plays which seat for one `matchup` game.  Seat 0 is round 1's dealer and
+	## therefore acts first (see `GameState.next_round`), which is an advantage, so
+	## even games hand it to profileA and odd games to profileB: over a run the edge
+	## cancels instead of being credited to whichever profile the user typed first.
+	## A seam so a test can pin the parity rule without playing the games.
+	return {0: prof_a, 1: prof_b} if game % 2 == 0 else {0: prof_b, 1: prof_a}
+
+
 ## Static helpers for the sim export: pure functions of state, so a GUT test can
 ## play a game, capture its outcomes and build a csv/jsonl block without driving
 ## the CLI SceneTree loop (`_cmd_sim` calls exactly these).
 
-static func _run_sim_game(s: GameState, game_seed: int) -> Dictionary:
-	## Play `s` to GAME_OVER with the rotating per-seat bots, recording each
-	## round's per-seat outcome (busts/overdraws) as it ends, and return the game's
-	## export row (see _sim_stats_row).  Mutates `s`; a game that somehow hits the
-	## guard still returns a row (winner == -1), so N games give N rows.
+static func _run_sim_game(s: GameState, game_seed: int,
+		overrides: Dictionary = {}) -> Dictionary:
+	## Play `s` to GAME_OVER with the per-seat bots (`_bot_for`, with `overrides`
+	## applied — empty for `sim`, the two compared profiles for `matchup`),
+	## recording each round's per-seat outcome (busts/overdraws) as it ends, and
+	## return the game's export row (see _sim_stats_row).  Mutates `s`; a game that
+	## somehow hits the guard still returns a row (winner == -1), so N games give
+	## N rows.
 	var busts := []  ## per-seat rounds-busted count, across the whole game
 	var ods := []  ## per-seat rounds-with-overdraw count
 	for _i in range(s.players.size()):
@@ -549,7 +676,7 @@ static func _run_sim_game(s: GameState, game_seed: int) -> Dictionary:
 		guard += 1
 		match s.phase:
 			GameState.Phase.TURN:
-				if _bot_for(s.current).decide_hit(s, s.current):
+				if _bot_for(s.current, overrides).decide_hit(s, s.current):
 					s.hit()
 				else:
 					s.stay()
@@ -812,6 +939,57 @@ func _active_indices() -> String:
 		if p.active and not p.banked and not p.busted:
 			out.append(str(i))
 	return ", ".join(out)
+
+
+func _seat_indices() -> String:
+	## Every seat index, in play or not — `profile` names a seat for the rest of the
+	## game, so a banked seat is still a valid answer (unlike an action target).
+	var out := []
+	for i in range(state.players.size()):
+		out.append(str(i))
+	return ", ".join(out)
+
+
+static func _seat_index(players: Array, arg: String) -> int:
+	## Resolve one seat argument to an index, the rule both seat-taking commands
+	## use: an integer is the index, otherwise the whole argument is compared to the
+	## seat names case-insensitively.  `arg` came from `split_words`, so a quoted
+	## name (`"Bot 2"`) arrives as one word and can match a name with a space.
+	## Returns -1 for a name no seat has and an out-of-range integer as given, so a
+	## caller that needs to tell the two apart can bounds-check the result.
+	if arg.is_valid_int():
+		return arg.to_int()
+	for i in range(players.size()):
+		if players[i].name.to_lower() == arg.to_lower():
+			return i
+	return -1
+
+
+static func _profile_index(word: String) -> int:
+	## The `Bot.Profile` a word names, as its index in PROFILE_WORDS (which is in
+	## that enum's declaration order, so the index *is* the value), or -1 when the
+	## word is not a profile.  Case-insensitive, like every other CLI argument.
+	return PROFILE_WORDS.find(word.to_lower())
+
+
+static func _profile_arg(parts: Array, idx: int) -> int:
+	## The profile in argument slot `idx`, or -1 when the slot is missing or holds
+	## a word that names no profile.
+	if parts.size() <= idx:
+		return -1
+	return _profile_index(String(parts[idx]))
+
+
+static func _summary_line(kind: String, games: int, completed: int, seats: int,
+		rounds_total: int, scores_total: int, table: String) -> String:
+	## The head line of a batch report, shared by `sim` and `matchup` so the second
+	## one cannot fork the first one's rounding (`%.1f` rounds, `%.0f` points) or
+	## its guard against dividing by a run with nothing completed.  `table` is the
+	## field naming what played — "`N` bots" for sim, "A=x vs B=y" for matchup.
+	return "%s: %d games (%d completed), %s — avg %.1f rounds, avg %.0f pts/player" % [
+		kind, games, completed, table,
+		float(rounds_total) / float(maxi(1, completed)),
+		float(scores_total) / float(maxi(1, completed * seats))]
 
 
 func _int_arg(parts: Array, idx: int, fallback: int) -> int:
