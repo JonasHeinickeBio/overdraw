@@ -173,7 +173,7 @@ vendored GUT 9.4.0 and changed no project files. It has since been acted on: as 
 | 4.5.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | 21 tracked `.import` files rewritten, now including `icon.svg.import` |
 | 4.6.3-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | GUT 9.4.0 logs one `SCRIPT ERROR` at load (see below); GUT 9.6.1 here is 5/5 with a clean log |
 | 4.7.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; same sidecar churn as 4.6.3; GUT 9.7.1 here is 5/5 with a clean log |
-| **4.8-stable** (project on this version) | clean, no stderr | spike: 9.4.0 · **now: 9.7.1** | spike: 135/135, 4751 · **now: 150/150, 4827** | all modes exit 0 | 5/5 pass | spike row used 9.4.0 and logged one `SCRIPT ERROR`; the project now ships 4.8 + 9.7.1, re-measured 2026-12-30 (v0.2.0) with a clean log — 0 stderr gate lines |
+| **4.8-stable** (project on this version) | clean, no stderr | spike: 9.4.0 · **now: 9.7.1** | spike: 135/135, 4751 · **now: 156/156, 4917** | all modes exit 0 | 5/5 pass | spike row used 9.4.0 and logged one `SCRIPT ERROR`; the project now ships 4.8 + 9.7.1, re-measured 2026-12-30 (v0.2.0) with a clean log — 0 stderr gate lines |
 
 No game-code change was needed for any version, and no engine printed a
 deprecation warning for anything in `scripts/`, `scenes/` or `tests/` — up to and

@@ -432,7 +432,7 @@ Rules of thumb:
 MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
 headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
-READY gate), a GUT suite (150 tests / 4827 asserts across 12 scripts at this
+READY gate), a GUT suite (156 tests / 4917 asserts across 13 scripts at this
 revision — `tools/check.sh` stage 3 prints the live count, and it grows with
 every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
 `scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
