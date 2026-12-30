@@ -41,6 +41,13 @@ Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
   `-gdir` replaces a `.gutconfig.json` `dirs` entry rather than merging with it, so
   the pin in `tools/check.sh` scopes stage 3 whatever a config file says. Docs only
   — every GUT call site already pinned `res://tests`, so no gate changed. (#66)
+- `docs/BUILD.md` documents the durable `releases/latest/download/` asset URLs — the
+  Linux binary/CLI (`overdraw.x86_64` and its `.sha256`) and the Web build
+  (`overdraw-web.zip` and its `.sha256`) — under a version-free path that always
+  resolves to the newest `v*` tag, plus a one-line
+  `curl -fsSL -o overdraw … && chmod +x overdraw` quickstart. The Linux pair already
+  serves from that path on every release; the Web durable alias becomes live with the
+  release-workflow change that adds it. Docs only. (#65)
 
 ## [0.2.2] - 2026-12-30
 
