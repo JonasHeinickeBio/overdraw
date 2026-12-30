@@ -892,6 +892,340 @@ jobs:
             || { echo "FAIL: no click verdict — the synthesized clicks never ran"; exit 1; }
           echo "chrome smoke: served build boots in headless Chrome, engine + Compatibility WebGL2 come up, loading overlay removed, and a synthesized mouse click moves the UI (menu -> table) while a click on empty space does not"
 
+      # A phone is not a small desktop, and nothing above would notice one being
+      # broken: both browser gates drive a 1280x720 window with a mouse. Issue #51
+      # is precisely that hole — v0.1.1 booted, answered the mouse at desktop size
+      # and was unusable on a handset. The two steps below read the phone contract
+      # off the zip the Release actually carries, then lay the same page out in real
+      # Chrome's 390x844 touch emulation.
+      #
+      # Known gap, deliberately not faked: headless Chromium's mobile emulation
+      # cannot pinch-zoom a page and reports zero safe-area insets, so pinch and
+      # notch behaviour rest on the meta/CSS contract the grep gate below enforces
+      # (its geometry was measured by hand, README.md "On a phone") plus optional
+      # on-device checks. What is gated here is what a desktop-shaped gate cannot
+      # see at all: the viewport meta that ships, the canvas rect the page has to
+      # hold at phone size, and whether a touch event — not a mouse event — reaches
+      # a Control.
+      - name: Check the phone contract in the packaged artifact
+        run: |
+          set -uo pipefail
+          # The FINAL artifact, not the file the patcher just inspected: a patch that
+          # ran and was then overwritten by a later re-export, or a zip assembled
+          # from the wrong folder, is invisible to that step's own self-check.
+          rm -rf dist/phone-smoke
+          unzip -qo "dist/$WEB_ZIP" -d dist/phone-smoke
+          page=dist/phone-smoke/index.html
+          test -s "$page" || { echo "FAIL: $WEB_ZIP contains no index.html"; exit 1; }
+          # Every failure below blames the step that owns the contract, because what
+          # they all mean is that the shipped page is the bare Godot shell.
+          blame='check the "Patch web shell for phones" step: it runs before "Package web build", so whatever it wrote is what ships'
+          # Counted as occurrences (grep -o), not matching lines: a second meta
+          # squeezed onto the same line is still a second meta.
+          n="$(grep -o '<meta name="viewport"' "$page" | wc -l)"
+          [ "$n" = 1 ] \
+            || { echo "FAIL: $WEB_ZIP carries $n viewport metas, want exactly 1 ($blame)"; exit 1; }
+          meta="$(grep -o '<meta name="viewport"[^>]*>' "$page")"
+          for token in width=device-width viewport-fit=cover user-scalable=no; do
+            case "$meta" in
+              *"$token"*) ;;
+              *) echo "FAIL: the viewport meta does not lock $token: $meta ($blame)"; exit 1 ;;
+            esac
+          done
+          n="$(grep -o 'overdraw-mobile' "$page" | wc -l)"
+          [ "$n" = 1 ] \
+            || { echo "FAIL: $n overdraw-mobile markers in $WEB_ZIP, want exactly 1 — the page is unpatched or patched twice ($blame)"; exit 1; }
+          grep -q 'GODOT_THREADS_ENABLED = false' "$page" \
+            || { echo "FAIL: $WEB_ZIP is not the thread-free build ($blame)"; exit 1; }
+          echo "phone contract: $WEB_ZIP ships one locked viewport meta ($meta)"
+
+      # Serves the unpacked artifact on :8061 (the desktop gate keeps :8060, so the
+      # two never share a socket) exactly as a player would: plain static files.
+      # The probe shares numbers with the desktop gate by lifting them out of the
+      # probe file that step wrote — same DELTA for a changed pixel, same
+      # design-space START — so the gates cannot drift apart while both look green.
+      # Geometry comes from the engine's own stretch math (window/stretch/mode
+      # =canvas_items, aspect=keep), which README.md's "On a phone" section measured
+      # by hand: in a 390x844 window the canvas is 390x844 and the 1280x720 design
+      # draws 390x219 centred in it. START's design point therefore maps to
+      # 195,457 CSS px, and the gate checks that mapping against the live rect
+      # instead of trusting the arithmetic.
+      - name: Smoke test web build in a phone-emulated browser
+        env:
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+        run: |
+          set -euo pipefail
+          # Same source of truth as the desktop gate: bumping the viewport size in
+          # project.godot moves both gates' design numbers for free.
+          dw="$(sed -n 's|^window/size/viewport_width=||p' project.godot)"
+          dh="$(sed -n 's|^window/size/viewport_height=||p' project.godot)"
+          echo "design size from project.godot: ${dw}x${dh}"
+          test -s "$RUNNER_TEMP/web_boot_probe.py" \
+            || { echo "FAIL: the desktop Chrome step left no probe behind, so this step has no shared numbers to read"; exit 1; }
+          cat > "$RUNNER_TEMP/web_phone_probe.py" <<'PY'
+          import ast, base64, json, os, struct, sys, time, urllib.request, zlib
+
+          BASE = "http://127.0.0.1:9516"
+          BOOT = os.path.join(os.environ["RUNNER_TEMP"], "web_boot_probe.py")
+          REPORT = os.path.join(os.environ["RUNNER_TEMP"], "web-phone-report.txt")
+          FRAMES = os.path.join(os.environ["RUNNER_TEMP"], "web-phone-frames")
+          CHROME = os.environ["CHROME"]
+          # iPhone 12/13/14 in portrait: the size issue #51 was reported against.
+          PHONE = (int(os.environ.get("PHONE_W", "390")), int(os.environ.get("PHONE_H", "844")))
+          DESIGN = (int(os.environ.get("DESIGN_W", "1280")), int(os.environ.get("DESIGN_H", "720")))
+          lines = []
+
+          # The canvas fills the window only because the phone patch says so, and the
+          # patch is the thing under test, so the slack stays small: 3 CSS px absorbs
+          # Chrome's rounding without letting a margin or a scrollbar back in.
+          TOL = 3
+          # A changed-pixel ratio is the gate, not a coordinate, as in the desktop
+          # gate. Measured on this build at 390x844 in Chrome for Testing 159: a tap on
+          # empty menu space changes 0.000% of the frame, a tap on START 13.0%.
+          CONTROL_MAX, START_MIN = 0.5, 1.0
+
+
+          def lift(names):
+              """Take the desktop gate's frame math and click targets out of the probe
+              file that step wrote, which is still on disk. Restating them here is how
+              two gates drift apart while both stay green: the phone gate has to tap
+              the point the desktop gate taps and call a pixel changed for the same
+              reason it does."""
+              src = open(BOOT, encoding="utf-8").read()
+              found = {}
+              for node in ast.parse(src).body:
+                  if isinstance(node, ast.FunctionDef) and node.name in names:
+                      found[node.name] = ast.get_source_segment(src, node)
+                  elif isinstance(node, ast.Assign):
+                      for tgt in node.targets:
+                          if isinstance(tgt, ast.Name) and tgt.id in names:
+                              found[tgt.id] = ast.get_source_segment(src, node)
+              missing = sorted(set(names) - set(found))
+              if missing:
+                  sys.exit(f"FAIL: {os.path.basename(BOOT)}, the desktop Chrome gate, no "
+                           f"longer defines {' '.join(missing)} at module level for this step "
+                           "to read. Re-point the phone gate at the new home of those "
+                           "numbers rather than restating them here.")
+              exec(compile("\n\n".join(found[n] for n in names), BOOT, "exec"), globals())
+              print("shared with the desktop gate: " + " ".join(sorted(names)))
+
+
+          def call(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(BASE + path, data=data, method=method,
+                                           headers={"Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=120) as resp:
+                  raw = resp.read().decode()
+              return json.loads(raw).get("value", {}) if raw else {}
+
+
+          def js(script):
+              return call("POST", f"/session/{sid}/execute/sync", {"script": script, "args": []})
+
+
+          def emit():
+              open(REPORT, "w").write("\n".join(lines) + "\n")
+
+
+          def shot(tag):
+              png = call("GET", f"/session/{sid}/screenshot")
+              os.makedirs(FRAMES, exist_ok=True)
+              open(os.path.join(FRAMES, f"{tag}.png"), "wb").write(base64.b64decode(png))
+              return decode(png)
+
+
+          def tap(at, settle=2.5):
+              """One finger through the W3C Actions endpoint with pointerType "touch",
+              which makes Chrome synthesise touchstart/touchend rather than a mouse
+              event. That distinction is the entire subject of this step: the desktop
+              gate's pointerDown(button 0) would prove nothing about a handset."""
+              call("POST", f"/session/{sid}/actions", {"actions": [
+                  {"type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"},
+                   "actions": [{"type": "pointerMove", "duration": 0, "x": at[0], "y": at[1]},
+                               {"type": "pointerDown"},
+                               {"type": "pause", "duration": 120},
+                               {"type": "pointerUp"}]}]})
+              time.sleep(settle)
+
+
+          lift(["decode", "changed", "DELTA", "PARK", "START", "EMPTY"])
+
+          for _ in range(100):
+              try:
+                  call("GET", "/status")
+                  break
+              except Exception:
+                  time.sleep(0.2)
+          else:
+              sys.exit("FAIL: chromedriver never answered on :9516")
+
+          caps = {"browserName": "chrome", "pageLoadStrategy": "normal",
+                  "goog:loggingPrefs": {"browser": "ALL"},
+                  "goog:chromeOptions": {"binary": CHROME, "args": [
+                      "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+                      "--disable-gpu", "--use-angle=swiftshader",
+                      "--enable-unsafe-swiftshader"],
+                      # The capability that makes this a phone rather than a narrow
+                      # window: Chrome lays out at 390x844 CSS px and reports touch
+                      # input. pixelRatio 1.0 keeps the driver's screenshot 1:1 with
+                      # those CSS pixels — at 3x the same frame is 2.9M px, and the
+                      # stdlib decoder the desktop gate's diff uses walks them in
+                      # Python, which would cost more than the check is worth. The
+                      # rect asserted below is in CSS px at any ratio. A mobile UA
+                      # goes with it because "is this a phone" is a claim the page can
+                      # read off navigator, and Chrome only makes it consistently.
+                      "mobileEmulation": {
+                          "deviceMetrics": {"width": PHONE[0], "height": PHONE[1],
+                                            "pixelRatio": 1.0, "touch": True},
+                          "userAgent": ("Mozilla/5.0 (Linux; Android 13; Pixel 7) "
+                                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                        "Chrome/159.0.0.0 Mobile Safari/537.36")}}}
+          sid = call("POST", "/session", {"capabilities": {"alwaysMatch": caps}})["sessionId"]
+
+          try:
+              call("POST", f"/session/{sid}/url", {"url": "http://127.0.0.1:8061/index.html"})
+              deadline = time.time() + 120
+              while time.time() < deadline:
+                  geo = js("const c = document.querySelector('canvas');"
+                           "return [c && c.getAttribute('width'), c && c.getAttribute('height'),"
+                           " document.getElementById('status') === null];")
+                  if geo[0] and geo[1] and geo[2]:
+                      break
+                  time.sleep(1)
+              else:
+                  sys.exit(f"FAIL: boot never completed in the phone viewport in 120s — canvas "
+                           f"attrs {geo} (the loading overlay is only removed once the main loop "
+                           "is running, so a boot stuck before that prints attrs without them)")
+
+              g = js("const r = document.querySelector('canvas').getBoundingClientRect();"
+                     "const vv = window.visualViewport;"
+                     "return {rect: [r.x, r.y, r.width, r.height], win: [innerWidth, innerHeight],"
+                     " dpr: devicePixelRatio, mtp: navigator.maxTouchPoints,"
+                     " ontouch: 'ontouchstart' in window, vscale: vv && vv.scale};")
+              x, y, w, h = g["rect"]
+              lines.append(f"GEOMETRY canvas={x:.0f},{y:.0f},{w:.0f}x{h:.0f} "
+                           f"window={g['win'][0]}x{g['win'][1]} dpr={g['dpr']} "
+                           f"maxTouchPoints={g['mtp']} ontouchstart={str(g['ontouch']).lower()} "
+                           f"visualViewportScale={g['vscale']}")
+              # Without this the step would be a desktop session wearing a phone cap,
+              # and a green touch gate would mean nothing.
+              if not (g["mtp"] >= 1 and g["ontouch"]):
+                  sys.exit(f"FAIL: the session has no touch input (maxTouchPoints={g['mtp']}, "
+                           f"ontouchstart={g['ontouch']}) — mobileEmulation did not apply, so "
+                           "nothing measured below this line is a phone")
+
+              # What a phone session is judged on, asserted rather than assumed: an
+              # unpinned or scrollable shell shows up here as a canvas the size of the
+              # document rather than the window, or a page pushed down by a margin.
+              off = [f"{n}={got:.0f} (want {want:.0f})" for n, want, got in
+                     (("left", 0, x), ("top", 0, y), ("width", PHONE[0], w), ("height", PHONE[1], h))
+                     if abs(got - want) > TOL]
+              if off:
+                  sys.exit(f"FAIL: the canvas does not fill the {PHONE[0]}x{PHONE[1]} phone "
+                           f"viewport: {'; '.join(off)} — window is {g['win'][0]}x{g['win'][1]}. "
+                           "Leaving part of a phone's window unused, or spilling past it, is the "
+                           'failure a player sees first: check the "Patch web shell for phones" '
+                           "step, and note that the Godot 4.8 shell fills the window on its own, "
+                           "so a regression here came from the shell or the preset, not from the "
+                           f"patch landing late. Frame: {FRAMES}")
+              lines.append(f"PHONEFIT ok the canvas is {w:.0f}x{h:.0f} at {x:.0f},{y:.0f} in a "
+                           f"{g['win'][0]}x{g['win'][1]} window, so it fills the phone viewport "
+                           f"within {TOL} CSS px")
+
+              # Design px -> viewport CSS px through the stretch the engine applies:
+              # uniform scale to fit, then centred. Recomputed from the live rect, so a
+              # fit that changes shape moves the point rather than missing it.
+              s = min(w / DESIGN[0], h / DESIGN[1])
+              ox, oy = (w - DESIGN[0] * s) / 2.0, (h - DESIGN[1] * s) / 2.0
+
+              def to_css(pt):
+                  return [int(round(pt[0] * s + ox)), int(round(pt[1] * s + oy))]
+
+              start, empty = to_css(START), to_css(EMPTY)
+              lines.append(f"TARGET START design {START[0]},{START[1]} -> css {start[0]},{start[1]}; "
+                           f"empty design {EMPTY[0]},{EMPTY[1]} -> css {empty[0]},{empty[1]}; "
+                           f"design {DESIGN[0]}x{DESIGN[1]} drawn {DESIGN[0] * s:.0f}x{DESIGN[1] * s:.0f} "
+                           f"at {ox:.0f},{oy:.0f}")
+              outside = [n for n, p in (("START", start), ("empty", empty))
+                         if not (0 <= p[0] < w and 0 <= p[1] < h)]
+              if outside:
+                  sys.exit(f"FAIL: {', '.join(outside)} maps outside the {w:.0f}x{h:.0f} window "
+                           f"({start} / {empty}) — the stretch math this step assumes is not the "
+                           "math the engine used; re-read the shell's canvas size and the "
+                           "window/stretch settings in project.godot")
+
+              # Touch leaves no hover state behind, so unlike the desktop gate there is
+              # nothing to park: each frame is simply the settled frame after each tap.
+              menu = shot("a-menu")
+              tap(empty, settle=2.0)
+              control = shot("b-after-empty")
+              c_n, total = changed(menu, control)
+              tap(start)
+              started = shot("c-after-start")
+              s_n, _ = changed(control, started)
+              c_pct, s_pct = 100.0 * c_n / total, 100.0 * s_n / total
+              lines.append(f"PIXELS {total} px frame; changed by touch tap: "
+                           f"empty-space {c_n} ({c_pct:.3f}%), START {s_n} ({s_pct:.3f}%)")
+              if c_pct <= CONTROL_MAX and s_pct >= START_MIN:
+                  lines.append(f"TOUCHPROOF ok a touch tap on START changed the frame by "
+                               f"{s_pct:.3f}% (floor {START_MIN}%) while a tap on empty space "
+                               f"changed {c_pct:.3f}% (ceiling {CONTROL_MAX}%), with the canvas "
+                               f"filling the {PHONE[0]}x{PHONE[1]} viewport")
+              else:
+                  sys.exit(f"FAIL: touch proof at {PHONE[0]}x{PHONE[1]} — the tap on START "
+                           f"{start} changed {s_pct:.3f}% (want >= {START_MIN}%) and the tap on "
+                           f"empty space {empty} changed {c_pct:.3f}% (want <= {CONTROL_MAX}%). "
+                           "A zero next to START means touch events never reach a Control even "
+                           "though the mouse does: that is issue #51, and it is why this gate "
+                           f"is not the desktop gate. TARGET above says where it pointed, frames "
+                           f"in {FRAMES} say what it hit.")
+              print(f"phone tap proof: empty-space {c_pct:.3f}% (ceiling {CONTROL_MAX}%), "
+                    f"START {s_pct:.3f}% (floor {START_MIN}%) at {start}")
+          finally:
+              emit()
+              try:
+                  call("DELETE", f"/session/{sid}", None)
+              except Exception:
+                  pass
+          PY
+
+          rm -rf dist/phone-run
+          unzip -qo "dist/$WEB_ZIP" -d dist/phone-run
+          test -s dist/phone-run/index.html
+          ( cd dist/phone-run && exec python3 -m http.server 8061 --bind 127.0.0.1 ) \
+            >/tmp/phone-server.log 2>&1 &
+          server=$!
+          "$CHROMEDRIVER" --port=9516 >/tmp/phone-chromedriver.log 2>&1 &
+          driver=$!
+          cleanup() { kill "$server" "$driver" 2>/dev/null || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 50); do
+            curl -sf -o /dev/null http://127.0.0.1:8061/index.html && break
+            sleep 0.2
+          done
+          curl -sf -o /dev/null http://127.0.0.1:8061/index.html \
+            || { echo "FAIL: phone static server never came up on :8061"; tail -20 /tmp/phone-server.log; exit 1; }
+          if ! DESIGN_W="$dw" DESIGN_H="$dh" python3 "$RUNNER_TEMP/web_phone_probe.py"; then
+            # Whatever the probe printed before failing is the diagnosis.
+            echo "--- phone probe evidence collected before the failure ---"
+            cat "$RUNNER_TEMP/web-phone-report.txt" 2>/dev/null || true
+            echo "--- chromedriver log (tail) ---"
+            tail -5 /tmp/phone-chromedriver.log || true
+            exit 1
+          fi
+          echo "--- phone smoke evidence (from the served artifact, 390x844 touch) ---"
+          cat "$RUNNER_TEMP/web-phone-report.txt"
+          report="$RUNNER_TEMP/web-phone-report.txt"
+          # The probe enforces its own numbers and exits 1 quoting them; these greps
+          # insist both verdicts actually got written, so a session that stopped after
+          # the geometry line cannot pass the touch contract (or the reverse).
+          grep -e "^PHONEFIT ok" "$report" \
+            || { echo "FAIL: no canvas-fill verdict — the phone viewport was never measured"; exit 1; }
+          grep -e "^TOUCHPROOF ok" "$report" \
+            || { echo "FAIL: no touch verdict — the synthesized taps never ran"; exit 1; }
+          echo "phone smoke: the served artifact lays out a canvas that fills a 390x844 touch viewport, and a synthesized touch tap on START moves the UI where a tap on empty space does not"
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4
         with:
