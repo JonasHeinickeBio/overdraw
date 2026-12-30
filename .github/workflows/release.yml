@@ -71,7 +71,11 @@ jobs:
       # build that ships is produced by the engine version the suite is green on.
       - name: Install Godot ${{ env.GODOT_RELEASE }} editor
         run: |
-          curl -sSL -o /tmp/godot.zip \
+          # Same retry posture as the templates step below: this is the other
+          # multi-hundred-megabyte CDN fetch in the job, and an unattended release
+          # build should not hinge on one TCP connection surviving it.
+          curl -fsSL --retry 5 --retry-connrefused --retry-all-errors \
+            -o /tmp/godot.zip \
             "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
           unzip -qo /tmp/godot.zip -d /tmp/godot
           sudo install -m755 "/tmp/godot/Godot_v${GODOT_RELEASE}_linux.x86_64" /usr/local/bin/godot
@@ -92,14 +96,30 @@ jobs:
       # variant/thread_support=false, so all four variants are kept.
       - name: Install Linux, Windows and Web export templates
         run: |
-          curl -sSL -o /tmp/templates.tpz \
+          # Retried, and -f this time: measured on the first run of this leg
+          # (2026-12-30, workflow_dispatch), the single unguarded curl died at 5 s
+          # with `curl: (56) Recv failure: Connection reset by peer` and took the job
+          # down with it. 1.35 GB from a CDN is the kind of fetch you expect to
+          # re-attempt, and without -f a 404 page would have been written to
+          # /tmp/templates.tpz and unzipped as "no files matched" instead of failing
+          # here. Same retry posture as the durable-URL tripwire job below.
+          curl -fsSL --retry 5 --retry-connrefused --retry-all-errors \
+            -o /tmp/templates.tpz \
             "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
           tpl="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
           mkdir -p "$tpl" /tmp/templates
+          # Timed and printed, because "does the Windows leg make the release slow?"
+          # is a question about this step and nobody should have to guess at it: the
+          # download is the whole cost and it was already being paid, so the four
+          # windows lines below are the only new number here.
+          t0=$SECONDS
           unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/web_*' \
             'templates/windows_release_x86_64.exe' 'templates/windows_release_x86_64_console.exe' \
             'templates/version.txt' -d /tmp/templates
+          echo "templates: unzip of linux_* + web_* + the two windows_release_x86_64 members took $((SECONDS - t0))s"
           mv /tmp/templates/templates/* "$tpl"/
+          printf 'templates: tpz is %s bytes; installed templates are %s bytes\n' \
+            "$(stat -c %s /tmp/templates.tpz)" "$(du -sb "$tpl" | cut -f1)"
           ls -l "$tpl"
 
       # The export only sees resources the import cache knows about, so run the
