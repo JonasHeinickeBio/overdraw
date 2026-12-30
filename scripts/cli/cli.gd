@@ -309,16 +309,8 @@ func _cmd_action(parts: Array) -> void:
 		print("Anchor! %s is forced to bank." % tname)
 	else:
 		print("Squall! %s must draw 3:" % tname)
-		for dr in r["results"]:
-			var c: Card = dr["card"]
-			if dr["busted"]:
-				print("  %s — BUST!" % c.display_name())
-			elif dr["survived_parachute"]:
-				print("  %s — Parachute saves %s!" % [c.display_name(), tname])
-			elif dr["discarded_action"]:
-				print("  %s — discarded" % c.display_name())
-			else:
-				print("  %s" % c.display_name())
+		for line in _squall_draw_lines(r["results"], tname):
+			print(line)
 	_print_turn_prompt()
 
 
@@ -400,9 +392,14 @@ func _bot_action() -> void:
 		state.discard_action()
 		print("[bot] %s drops the %s" % [state.players[state.current].name, card.display_name()])
 		return
-	state.use_action_on(target)
+	var r := state.use_action_on(target)
 	print("[bot] %s plays %s on %s" % [state.players[state.current].name,
 		card.display_name(), state.players[target].name])
+	if card.kind == Card.Kind.SQUALL:
+		# Same per-draw breakdown the human 'action' handler prints, so a bot's
+		# Squall carries the identical ' — discarded' marker in the transcript.
+		for line in _squall_draw_lines(r["results"], state.players[target].name):
+			print(line)
 
 
 static func _bot_for(idx: int) -> Bot:
@@ -788,4 +785,34 @@ func _emit_json(line: String) -> void:
 		"state": CliReport.snapshot(state) if state != null else null,
 	}
 	print(JSON.stringify(obj))
+
+
+## ---------------------------------------------------------------- Squall render
+##
+## Static, pure helper shared by the two Squall play sites: `_cmd_action` (the
+## human `action` handler) and `_bot_action` (the auto/autoall bot turn).  Both
+## call GameState.use_action_on and feed its `results` here, so every seat's
+## forced draws — including the ' — discarded' marker PR #31 added — print byte-
+## identical lines in the transcript.  Kept as a static seam (like the sim-export
+## helpers above) so a GUT test can exercise it without a running CLI session.
+
+static func _squall_draw_lines(results: Array, tname: String) -> Array[String]:
+	## Render one Squall's forced draws (GameState.use_action_on's `results`, one
+	## entry per draw actually made) as indented transcript lines: a bust, a
+	## parachute save, an action card retired with no effect (' — discarded'), or a
+	## plain card.  `tname` is the target's name (the parachute line names whom it
+	## saved).  `dr["discarded_action"]` is always present on these entries (set in
+	## use_action_on), so index it directly rather than defaulting it away.
+	var lines: Array[String] = []
+	for dr in results:
+		var c: Card = dr["card"]
+		if dr["busted"]:
+			lines.append("  %s — BUST!" % c.display_name())
+		elif dr["survived_parachute"]:
+			lines.append("  %s — Parachute saves %s!" % [c.display_name(), tname])
+		elif dr["discarded_action"]:
+			lines.append("  %s — discarded" % c.display_name())
+		else:
+			lines.append("  %s" % c.display_name())
+	return lines
 
