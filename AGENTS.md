@@ -351,8 +351,9 @@ Rules of thumb:
   meaning: `cmd "new 1 2 42" "hit"`, `cmd "new 1 2 42 hit"` and
   `cmd new 1 2 42 hit` all run the same two commands, and an argument that is
   also a command word survives (`action drop` is one command). A slot that only
-  accepts `on`/`off` (`json`) is why a bare `json` in the middle of a `cmd` line
-  does not eat the command after it. What does carry meaning is a double-quoted
+  accepts `on`/`off` (`json`) or one of the three profile words (`matchup`, both
+  via `ARG_WORDS`) is why a bare `json` in the middle of a `cmd` line does not eat
+  the command after it. What does carry meaning is a double-quoted
   span *inside* a line: `split_words` makes it one argument, so
   `action "Bot 2"` reaches the seat called `Bot 2`; unquoted, a name is one word.
   Each `cmd` run is a fresh process, so state does not carry over between
@@ -386,7 +387,12 @@ Rules of thumb:
   so every game in a sub-second run shared one seed and reported identical results
   (e.g. `20-0-0`). `_cmd_sim` now picks `seed` (or the clock when `seed == 0`)
   *once* and offsets it per game, so `sim N bots 0` varies between games while a
-  non-zero seed stays reproducible.
+  positive seed stays reproducible. A **negative** seed is refused by both batched
+  commands, not clamped: counting up from below zero crosses the `0` the engine
+  treats as random, which would leave the report printing one seed and replaying
+  another. `_cmd_matchup` batches the same way (one base,
+  `base + game`), and hands each game its two seat profiles by parity, so a seeded
+  head-to-head replays byte for byte and neither profile keeps the first-to-act seat.
 - **`json` mode is a pure read, not a second engine.** `scripts/cli/report.gd`
   (`CliReport.snapshot`) turns a `GameState` into a JSON-safe Dictionary
   (dict/array/string/int/float/bool only, never an `Object`) and mutates nothing.
@@ -394,7 +400,8 @@ Rules of thumb:
   (`JSON_COMMANDS`) *after* that command's human output, which the printer prints
   verbatim, so prose stays byte-identical when off; agents read the last JSON
   line. New game commands go in `JSON_COMMANDS`; meta commands (`help`, `json`,
-  `sim`, quit) never emit. Keep `snapshot` side-effect free and add any new field
+  `sim`, `matchup`, quit) never emit — `matchup` runs its own games, so there is no
+  session state to snapshot. Keep `snapshot` side-effect free and add any new field
   as JSON-safe data only.
 - **GUT is vendored.** Update it by replacing the contents of `addons/gut/`, not
   by adding a submodule. The vendored GUT major tracks the engine major; if they

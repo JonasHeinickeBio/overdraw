@@ -45,7 +45,7 @@ banked points carry across rounds.
 | Constraint | Value | Source |
 |---|---|---|
 | Minimum seats | 2 | `game_state.gd:54` (`assert(player_names.size() >= 2)`) |
-| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:269-271`; UI seat spinner 2–8, default 3, `main.gd:153` |
+| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:299-301`; UI seat spinner 2–8, default 3, `main.gd:153` |
 | Humans sharing one device (UI) | 1 by default, up to 4 on the menu (the CLI allows up to 7), chosen at the menu; two or more turn on the pass-device gate of `§9` | `main.gd:277-284` and `main.gd:318-319` |
 | Teams | None — every seat plays for itself | `player.gd` holds one `total_score` per seat |
 
@@ -141,7 +141,7 @@ Counts are pinned individually by `tests/test_deck.gd:63-98`.
 Display names come from `Card.display_name()` (`card.gd:68-82`): numbers print
 as `10`, bonuses as `+6`, the multiplier as `x2`, actions as `Anchor`, `Squall`,
 `Parachute`. All information in the engine is public — `status` prints every
-seat's row, its held Parachute, and its Overdraw flag (`cli_session.gd:283-308`), and
+seat's row, its held Parachute, and its Overdraw flag (`cli_session.gd:316-341`), and
 the remaining deck composition is computable (`deck.gd:56-63`).
 
 ---
@@ -381,9 +381,9 @@ the same seat keeps the turn until it chooses.
   so neither dropping it nor playing it moves anything between piles — it only
   clears the `pending_action` pointer, because the card was never on a row.
 - If no legal target exists (every rival already banked or busted), dropping is
-  the only option; the bot does exactly that (`cli_session.gd:457-461`).
+  the only option; the bot does exactly that (`cli_session.gd:483-487`).
 - In the CLI, `action <n|name>` plays it and `drop` discards it; `action` with no
-  argument lets the bot heuristic pick the target (`cli_session.gd:359-361`). A
+  argument lets the bot heuristic pick the target (`cli_session.gd:385-387`). A
   seat name has to be quoted when it contains a space, which in the CLI it always
   does — `§10`.
 - **An Anchor/Squall a Squall's forced draw turns up is discarded on the spot**
@@ -492,7 +492,7 @@ winner finishes around 208 points (`Appendix A.3`).
 | **Overdraw then a later duplicate** | Busts as normal (the flag gives no protection); a held Parachute still saves it | `game_state.gd:227-237` |
 | **Empty row at STAY** (opening discarded, stays at once) | Banks **0** — legal, scores nothing, and the seat is out of the round | `player.gd:40-45`, `tests/test_scoring.gd:50-54`, `game_state.gd:138-145` |
 | **Pending action and turn order** | The turn cannot pass while an action is pending, so an action can never be handed to the next seat, and a round can never end with one unresolved | `game_state.gd:125-129`, `game_state.gd:273-274` |
-| **HIT/STAY while `ACTION_PENDING`, or after `ROUND_END`** | Engine assertion — the frontends check the phase first and print `not your turn to draw (phase: …)` | `game_state.gd:116`, `game_state.gd:140`, `cli_session.gd:776-783` |
+| **HIT/STAY while `ACTION_PENDING`, or after `ROUND_END`** | Engine assertion — the frontends check the phase first and print `not your turn to draw (phase: …)` | `game_state.gd:116`, `game_state.gd:140`, `cli_session.gd:903-910` |
 | **Fewer than two seats** | Rejected at game start (`assert`); a 1-seat game is not possible | `game_state.gd:54` |
 | **Log length** | The engine keeps the last 500 log lines (`LOG_LIMIT`), dropping the oldest. Display-only: it never affects the game state | `game_state.gd:24`, `game_state.gd:311-314` |
 | **Card conservation (hard invariant)** | Inside a round, `deck.size() + (cards on all rows) + retired.size() == 94` at every point — no card is ever lost or created. The `retired` pile (see `§2`) is what makes this hold, and the fuzz harness checks the sum after **every** engine call | `game_state.gd:36-48`, `tests/test_engine_fuzz.gd:601-608` |
@@ -512,7 +512,7 @@ carries the `Bot` prefix (`bot_named()`, `main.gd:1024-1028`).
 **This is a frontend rule, not an engine rule.** `GameState` has no notion of who
 is holding the device and cannot be told: the engine sees the same calls whatever
 the mix of seat kinds. The headless CLI likewise prints every seat's row on
-`status`, because one operator holds that terminal (`cli_session.gd:289-294`).
+`status`, because one operator holds that terminal (`cli_session.gd:322-327`).
 What binds the table is the pass-device gate, and the gate itself mutates no game
 state at all.
 
@@ -625,56 +625,59 @@ that seat's first turn.
 
 `§6.3` says an action is played *on a seat*. In the headless CLI that seat has to
 be typed, and the names the CLI itself hands out contain a space: `new` fills the
-human seats with `Human 1…h` and the rest with `Bot 1…k` (`cli_session.gd:272-276`).
+human seats with `Human 1…h` and the rest with `Bot 1…k` (`cli_session.gd:302-306`).
 Every command line therefore goes through a quote-aware splitter, in both modes.
 
 **The grammar.** `split_words()` separates words at a space and counts a run of
-spaces as one separator (`cli_session.gd:685-689`), except that a double-quoted
-span is **one** word with the quotes dropped (`cli_session.gd:670-695`): the toggle
-happens on the quote character itself (`cli_session.gd:682-684`), so an unbalanced
+spaces as one separator (`cli_session.gd:812-816`), except that a double-quoted
+span is **one** word with the quotes dropped (`cli_session.gd:797-822`): the toggle
+happens on the quote character itself (`cli_session.gd:809-811`), so an unbalanced
 quote is not an error — the open span simply runs to the end of the line, where the
-last word is flushed (`cli_session.gd:693-694`). This is the documented rule at the
+last word is flushed (`cli_session.gd:820-821`). This is the documented rule at the
 head of the file (`cli_session.gd:21-23`) and in the help text
 (`cli_session.gd:49-50`).
 
-**Where quoting is required and where it is not.** `action` is the only command
-with a seat argument — one slot (`ARG_MAX`, `cli_session.gd:78`); `hit`, `stay`,
-`drop` and `next` address the seat on the clock, and `new` and `sim` take
-integers. The argument is read as a seat index when it is one, and otherwise
-matched against the **full** seat name, case-insensitively (`cli_session.gd:348-358`).
+**Where quoting is required and where it is not.** Two commands name a seat,
+`action` and `profile`, and both take it in the slot right after the command word
+(`ARG_MAX`, `cli_session.gd:88-89`); `hit`, `stay`, `drop` and `next` address the
+seat on the clock, and `new`, `sim` and `matchup` take only integers and profile
+words. The argument is read as a seat index when it is one, and otherwise matched
+against the **full** seat name, case-insensitively, by `_seat_index()`
+(`cli_session.gd:953-965`).
 
 | Typed | Result | Why |
 |---|---|---|
-| `action 2` | plays on seat 2 | an integer is taken as the index (`cli_session.gd:351-352`) |
-| `action "2"` | the same | the quotes are gone before the integer test (`cli_session.gd:682-684`) |
-| `action "Bot 2"` | plays on that seat | the name arrives as one word (`cli_session.gd:354-358`) |
-| `action "bot 2"` | the same | both sides are lower-cased before the compare (`cli_session.gd:356-358`) |
+| `action 2` | plays on seat 2 | an integer is taken as the index (`cli_session.gd:960-961`) |
+| `action "2"` | the same | the quotes are gone before the integer test (`cli_session.gd:809-811`) |
+| `action "Bot 2"` | plays on that seat | the name arrives as one word (`cli_session.gd:962-964`) |
+| `action "bot 2"` | the same | both sides are lower-cased before the compare (`cli_session.gd:963`) |
 | `action Bot 2` | `bad target` | the argument is the single word `Bot`, which is no seat's name |
-| `action` | the bot picks the target | no argument at all (`cli_session.gd:359-361`) |
+| `action` | the bot picks the target | no argument at all (`cli_session.gd:385-387`) |
+| `profile "bot 2" cautious` | seat 2 plays cautious | the same seat rule, one slot earlier than the profile (`cli_session.gd:523`) |
 
 Quoting is therefore **required** for a name containing a space — which in the CLI
 means every name, since `Human %d` and `Bot %d` are both two words — and
 **optional** for an index. A single-word name needs no quotes, and `seat_names()`
 does produce one, `You` on a one-human table (`main.gd:350-360`); no CLI seat name
-is ever single-word (`cli_session.gd:272-276`).
+is ever single-word (`cli_session.gd:302-306`).
 
 **Error behavior.** With no pending action the command is refused before the target
-is read: `no pending action` (`cli_session.gd:344-347`). `_cmd_action` then checks
+is read: `no pending action` (`cli_session.gd:377-380`). `_cmd_action` then checks
 the seat itself — an unknown name, an index off either end, the actor, or a seat
 already banked or busted — and returns without touching the engine
-(`cli_session.gd:362-366`). The line that reaches the screen is the one that guard
-prints (`cli_session.gd:367-368`): `bad target — players still in play: 0, 1, 2`,
+(`cli_session.gd:388-392`). The line that reaches the screen is the one that guard
+prints (`cli_session.gd:393-394`): `bad target — players still in play: 0, 1, 2`,
 where the list holds the *indices* of the seats the move would be legal on, from
-`_active_indices()` (`cli_session.gd:808-814`). The engine carries the same
+`_active_indices()` (`cli_session.gd:935-941`). The engine carries the same
 precondition independently (`game_state.gd:155-159`, see `§6.3`), so a mistyped
 name costs a line, not a turn.
 
 **One-shot mode keeps the grammar.** The words after `cmd` are flattened through
 the same splitter and re-grouped by each command's arity, so an argument that
 happens to be a command word survives and a name does not get chopped
-(`command_lines()`, `cli_session.gd:712-727`); a re-grouped line is written back
+(`command_lines()`, `cli_session.gd:839-854`); a re-grouped line is written back
 out with any argument that contains a space re-quoted (`_join_words()`,
-`cli_session.gd:698-709`), which is what makes the round trip exact. Verified
+`cli_session.gd:825-836`), which is what makes the round trip exact. Verified
 against a live game in which seat 0 had drawn an Anchor:
 
 ```
@@ -688,6 +691,92 @@ unknown command '2' — type 'help'
 The UI is not affected by any of this: its action prompt is one button per legal
 target, wired to the seat **index**, so a name never has to be typed
 (`main.gd:692-699`).
+
+---
+
+## 11. Bot profiles from the CLI
+
+Appendix A says what a profile is and where a seat's profile comes from. This
+chapter is the two commands that let a running session reach them: one drives a
+single seat, the other measures two profiles against each other without a game in
+hand at all.
+
+### 11.1 One seat, this game: `profile <seat> <profile>`
+
+The first slot is the seat argument of `§10`, the second is one of the three words
+`PROFILE_WORDS` lists (`cli_session.gd:112`). The command stores that pair and
+nothing else: a seat index mapped to a profile, in a dict the session holds for the
+game in hand (`cli_session.gd:149`, `cli_session.gd:537-538`). It is the only route
+off the deterministic rotation of Appendix A.2 that does not need a source change.
+
+The dict is consulted each time a bot is built for a seat
+(`cli_session.gd:465`, `cli_session.gd:505-506`), so an override takes hold at that
+seat's **next** decision rather than undoing the round already on the table, and the
+line it prints says so: seat, new profile, previous profile
+(`cli_session.gd:539-540`). `new` empties the dict with the game it belonged to, so
+an override cannot leak into the next table (`cli_session.gd:307-309`).
+
+Five refusals, every one of them before anything is stored: no game at all
+(`cli_session.gd:517-519`), a missing slot (`cli_session.gd:520-522`), a seat index
+off either end (`cli_session.gd:524-526`), a seat that is not a bot, and a word that
+names no profile (`cli_session.gd:533-536`).
+
+The human case is a refusal rather than a no-op because there is no bot to drive:
+the test is the same `Bot`-prefix rule that already decides who plays a seat
+(`cli_session.gd:528-532`, `cli_session.gd:440`). The list a bad index prints is
+every seat in play or not, since the command addresses a seat for the rest of the
+game and a banked seat is still worth overriding (`_seat_indices()`,
+`cli_session.gd:944-950`).
+
+### 11.2 Two profiles, no game: `matchup <profileA> <profileB> <games> [seed]`
+
+`games` two-seat bot-only games, 1–200 of them
+(`cli_session.gd:604-606`), played out by the same loop `sim` uses
+(`cli_session.gd:661-662`) and seeded off a single base the same way
+(`cli_session.gd:609`, see Appendix B), so a fixed seed makes the whole report
+reproducible and `0` leaves it to the clock. A negative base is refused by the
+same usage line instead of played: game *i* gets `base + i`, so a base below zero
+crosses the `0` that `start_game` reads as "reseed from the clock"
+(`game_state.gd:60`), and the report would print a seed that does not replay it
+(`_seed_base`, `cli_session.gd:1001-1010`). There is no export tail: the point is
+the comparison, not the rows.
+
+The counts are per **side**, never per seat. A is the first profile typed and B the
+second (`cli_session.gd:610`), and each game's winner is credited to the side that
+held it (`cli_session.gd:635`). That is only fair because the seats move: seat 0 is
+round 1's dealer and so takes the first turn (`game_state.gd:78-82`), and
+`_matchup_overrides` hands that seat to A on even games and to B on odd ones
+(`cli_session.gd:648-654`). An odd number of games leaves A one game up on the
+dealer seat, which is why the report prints the split instead of claiming the sides
+are even (`cli_session.gd:628`, `cli_session.gd:643-644`).
+
+The head line is `sim`'s, shared through `_summary_line` so a second report cannot
+fork the first one's rounding or its guard against a run with nothing completed
+(`cli_session.gd:983-992`, `cli_session.gd:583-584`); the rest of the block is wins
+per side, a count of games that never reached the end, the dealer split and the seed
+base. Verified, on a session that then shows its own game untouched:
+
+```
+$ ./overdraw cmd "new 1 2 42" "profile 2 reckless" "matchup reckless cautious 4 42" status
+Game started: Human 1, Bot 1, Bot 2
+  -> Human 1's turn (total 0, round 10, bust risk 9%)
+Seat 2 (Bot 2) will play reckless (was cautious) from its next decision.
+matchup: 4 games (4 completed), A=reckless vs B=cautious — avg 7.5 rounds, avg 168 pts/player
+  A (reckless): 2 wins
+  B (cautious): 2 wins
+  drawn/unfinished: 0
+  seat swap: A dealt 2 games, B dealt 2 (odd games flip the sides)
+  seed: 42
+--- Round 1 | phase: TURN | deck: 91 left ---
+>> [0] Human 1   total=0    in play    round=[10]
+   [1] Bot 1     total=0    in play    round=[10]
+   [2] Bot 2     total=0    in play    round=[6]
+```
+
+A `matchup` typed mid-game is a measurement, not a move: it builds its own tables
+and never reads or writes the session's (`cli_session.gd:622-623`), and every
+argument it takes comes off the command line, so typing it before `new` works too
+(`cli_session.gd:600-603`).
 
 ---
 
@@ -735,11 +824,13 @@ as `RECKLESS`; the same row at `total_score = 150` hits.
 **Action targeting** (`choose_action_target`, `bot.gd:52-65`): the in-play
 opponent with the highest `round_score()` (strict `>`, so the lowest seat index
 wins a tie); `-1` when no rival is in play, and the bot then **drops** the card
-(`cli_session.gd:457-461`). Bots use the same rule for Anchor and Squall.
+(`cli_session.gd:483-487`). Bots use the same rule for Anchor and Squall.
 
 **Seat assignment:** the CLI gives seats a deterministic rotation of the three
 profiles — seat `i` gets `RECKLESS, BALANCED, CAUTIOUS` cyclically
-(`cli_session.gd:472-477`).
+(`cli_session.gd:507-508`) — and one seat's profile can be overridden for the
+game in hand, which `_bot_for` then prefers over the rotation
+(`cli_session.gd:505-506`, see §11).
 
 ### A.3 Measured balance
 
@@ -813,12 +904,16 @@ the CLI and the tests all drive the identical game.
   computed from state only (`game_state.gd:321-333`); the 500-line log cap is
   cosmetic; and no rule reads wall-clock time, seat names, or display state.
 - **`sim` batching:** `_cmd_sim` derives one `base` per run — the given seed, or
-  the clock when seed `0` was asked for — and seeds game *i* with `base + i`
-  (`cli_session.gd:497`, `cli_session.gd:508`). So the games in one `sim` run always differ, and
-  a **non-zero** seed base makes the whole batch reproducible while `0` stays
-  random per run. Earlier builds passed `0` straight through, which reseeded from
-  the clock per game and made a run collapse onto one deal (fixed in `1f9bc26`;
-  the balance-sweep note records the old artifact).
+  the clock when seed `0` was asked for (`_seed_base`, `cli_session.gd:1001-1010`)
+  — and seeds game *i* with `base + i` (`cli_session.gd:560`, `cli_session.gd:571`).
+  So the games in one `sim` run always differ, and a **positive** seed base makes
+  the whole batch reproducible while `0` stays random per run. A **negative** base
+  is refused by the usage check instead (`cli_session.gd:552-554`, and the same rule
+  in `matchup`, `cli_session.gd:604-606`): counting up from below zero crosses the
+  `0` above, so such a run prints one seed and replays another. Earlier builds
+  passed `0` straight through, which reseeded from the clock per game and made a run
+  collapse onto one deal (fixed in `1f9bc26`; the balance-sweep note records the old
+  artifact).
 
 ## Appendix C — Replaying a game
 
@@ -834,17 +929,17 @@ function of that same state (`Appendix A`).
 ./overdraw cmd "new 1 2 12345" autoall
 ```
 
-`new` refuses a 0-human table (`cli_session.gd:266-271`), so an all-bot game is
+`new` refuses a 0-human table (`cli_session.gd:296-301`), so an all-bot game is
 either `sim` or — as here — one human seat that `autoall` plays for: `autoall` is
-`auto` with the stop-at-a-human test switched off (`cli_session.gd:243-244`,
-`cli_session.gd:405-416`) and it carries the round boundary too
-(`cli_session.gd:420-423`), so the game runs to its end without input. The
+`auto` with the stop-at-a-human test switched off (`cli_session.gd:269-270`,
+`cli_session.gd:431-442`) and it carries the round boundary too
+(`cli_session.gd:446-449`), so the game runs to its end without input. The
 transcript says who drove each seat: `[bot]` prefixes every seat the bot played,
-the human seat included (`cli_session.gd:440-448`), and the last line is the win
-(`cli_session.gd:428-431`). Verified on Godot 4.8, seed 12345 — the first three
+the human seat included (`cli_session.gd:466-474`), and the last line is the win
+(`cli_session.gd:454-457`). Verified on Godot 4.8, seed 12345 — the first three
 lines of the game and the last three, out of 99 lines of stdout; the first eight
 are the engine's own banner and the CLI's `BANNER` (`cli_session.gd:36-41`), and
-the game's first line is what `new` emits (`cli_session.gd:277-280`):
+the game's first line is what `new` emits (`cli_session.gd:310-313`):
 
 ```
 Game started: Human 1, Bot 1, Bot 2
@@ -861,13 +956,13 @@ in a row and the outputs compared byte for byte: `cmp` reported no difference
 (99 lines each, md5 `b9eed9c676491c8db3f01f9080985418`). A piped REPL session of
 the same two commands reproduces itself exactly too; it differs from the one-shot
 form only by the echoed prompt line a REPL prints before each command it runs
-(`echo()`, `cli_session.gd:203-206`), so compare transcripts recorded in the same
+(`echo()`, `cli_session.gd:229-232`), so compare transcripts recorded in the same
 mode.
 
 **One game out of a batch.** `sim <games> <bots> <seed> [csv|jsonl]` seeds game
-*g* with `base + g` (`cli_session.gd:497`, `cli_session.gd:503-511`) and, when an
+*g* with `base + g` (`cli_session.gd:560`, `cli_session.gd:566-574`) and, when an
 export word is given, writes the seed it used into that game's row
-(`cli_session.gd:602-612`) — so any row is re-runnable on its own. Verified: the
+(`cli_session.gd:729-739`) — so any row is re-runnable on its own. Verified: the
 third row of `sim 5 4 777 csv` is `779,3,7,143,125,101,205`, and `sim 1 4 779 csv`
 prints that same row; two runs of the 5-game batch are byte-identical.
 
@@ -875,7 +970,7 @@ prints that same row; two runs of the 5-game batch are byte-identical.
 (`game_state.gd:60`), but the seed actually used is written into the log the
 moment the game starts (`game_state.gd:64`) and the log is a command away: `new
 1 2 0` followed by `log 30` prints, e.g., `New game: Human 1, Bot 1, Bot 2 (seed
-1798618001)` (`cli_session.gd:640-647`) — and that seed then replays the deal.
+1798618001)` (`cli_session.gd:767-774`) — and that seed then replays the deal.
 The GUI is the same story: its seed field takes `0` for random (`main.gd:159-160`)
 and passes it straight to the engine (`main.gd:321-324`), whose log line names the
 seed that was actually used. What a seed does **not** replay is a human's

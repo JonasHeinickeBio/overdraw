@@ -178,8 +178,8 @@ both front ends.
 > `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
 > The words after it are grouped by each command's arguments — `action` takes a
 > target (so `action drop` is one command), the number-taking commands accept
-> only numbers, `json` only `on`/`off` (so a bare `json` never swallows the
-> command after it). Each `cmd` invocation is its own process, so a game never
+> only numbers, `json` only `on`/`off` and `matchup` only its three profile words
+> (so a bare `json` never swallows the command after it). Each `cmd` invocation is its own process, so a game never
 > carries over between them; use the piped stdin form for a multi-command
 > session.
 >
@@ -202,7 +202,9 @@ both front ends.
 | `next` | | Start the next round (only valid at round end). |
 | `auto` | | Hand the table to the bots: bot seats play themselves until a human seat is up or the round ends (then `next` resumes). |
 | `autoall` | | Bot-play everything, your seats included, rounds advancing automatically, until a winner. |
-| `sim <games> <bots> [seed] [csv\|jsonl]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the summary. |
+| `profile <seat> <profile>` | | Play the bot in seat `seat` (its index, or its exact name — quote it: `profile "Bot 2" cautious`) with the given profile — `reckless`, `balanced` or `cautious` — instead of the rotation `new` assigns, from that seat's next decision. Bot seats only; the override belongs to the game, so the next `new` drops it. |
+| `matchup <profileA> <profileB> <games> [seed]` | | Play `games` two-player bot-only games (1–200) with profileA against profileB and report the head-to-head: wins per side (A and B name the order you typed them, not the seat), unfinished games, average rounds, average points per player and the seed used. The two profiles take the dealer seat on alternate games, so the first-to-act edge cancels out. Games are seeded `seed`, `seed+1`, … so a positive seed replays the report (`0` or omitted runs on the clock; a negative seed is refused because it would cross that `0`). |
+| `sim <games> <bots> [seed] [csv\|jsonl]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the summary. Games are seeded `seed`, `seed+1`, … so a positive seed replays the batch (`0` or omitted runs on the clock; a negative seed is refused). |
 | `log [n]` | | Print the last `n` engine log lines (default 15, the engine keeps the last 500). |
 | `json [on\|off]` | | Toggle machine-readable output. With it on, every game command also prints one compact JSON object — `{"cmd", "ok", "error", "state"}` — on its own line, after its human output. Bare `json` flips it; off by default. |
 | `help` | | The command list. |
