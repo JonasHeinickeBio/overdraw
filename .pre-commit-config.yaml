@@ -4,7 +4,7 @@
 # Run on demand:  pre-commit run --all-files
 #
 # No Python lives in this repo, so there is no ruff/mypy/black here. The GDScript
-# gate is tools/check.sh (import + parse + GUT); it needs a Godot 4.3+ binary,
+# gate is tools/check.sh (import + parse + GUT); it needs a Godot 4.8 binary,
 # found via $GODOT or `godot`/`godot4` on PATH, and prints what to set when it is
 # missing. CI runs the same script.
 repos:
