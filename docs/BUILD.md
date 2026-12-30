@@ -135,9 +135,11 @@ The exported page is the thread-free variant iff
 things the CI smoke test asserts.
 
 **What the CI smoke tests check.** Four gates, all against the shipped zip. The
-byte-level one: the checksum verifies side by side, the four files exist and are
-non-empty, `index.wasm` starts with the wasm magic bytes `00 61 73 6d`,
-`index.html` is the thread-free shell, and all four answer `200` when the
+byte-level one: the checksum verifies side by side, the seven files the page and
+its manifest reference exist and are non-empty (`index.html`, `index.js`,
+`index.wasm`, `index.pck`, `manifest.json` and the two icons), `index.wasm`
+starts with the wasm magic bytes `00 61 73 6d`, `index.html` is the thread-free
+shell, and all seven answer `200` when the
 unzipped folder is served over HTTP. The browser one then boots those served
 bytes in headless Chrome (chromedriver driven over the W3C HTTP API from the
 stdlib, software WebGL2 via swiftshader) and greps the engine's own console
@@ -188,6 +190,106 @@ invisible hit-test blocker behind. The regression guards are
 `tests/test_ui_picking.gd` (real `InputEventMouseButton` through
 `root.push_input` at the 1280x720 design size) and the frame-diff clicks in the
 Chrome step above.
+
+## The web shell contract
+
+Godot writes the page; two steps of the release job then write into it, and the
+gate that follows each one is what keeps a passing build honest. Both patchers
+are idempotent (each returns early on its own marker) and both are run **twice**
+in CI to prove that, because a step that double-injects on a re-run is a step
+that will double-inject on a retry.
+
+`Patch web shell for phones` locks the viewport and pins the scroll
+([#57](https://github.com/JonasHeinickeBio/overdraw/pull/57)); its contract is
+the grep gate described above. `Enhance web shell metadata` — which must run
+*after* every other edit to the page, for a reason that appears below — adds what
+the export does not:
+
+| Written | Value | Where the value comes from |
+| --- | --- | --- |
+| `og:type` / `og:site_name` / `og:title` / `twitter:title` | `Overdraw` | `config/name` in `project.godot` |
+| `description` / `og:description` / `twitter:description` | the game's own blurb | `config/description` in `project.godot` |
+| `og:url`, `og:image`, `twitter:image` | the Pages URL + `index.apple-touch-icon.png` | the URL is a build input; the icon is the export's own file |
+| `twitter:card` | `summary` | the largest square PNG the export ships is 180×180; `summary_large_image` wants 600×316, and asking for it would show a stretched splash instead of the game |
+| `theme-color` | `#5bb87a` | the `HIT (draw)` button colour in `scripts/ui/main.gd` |
+| `manifest.json` + `<link rel="manifest">` | `background_color` `#1b1e2b`, `theme_color` `#5bb87a`, icons `128x128` and `180x180` | `const BG` and the button colour in `scripts/ui/main.gd`; each `sizes` string is read back out of that PNG's IHDR chunk |
+| a `Content-Security-Policy` meta | see below | the sha256 of the shell's own inline boot script, computed at build time |
+
+Nothing in that table is typed into the workflow: the step `sed`s the five values
+out of `project.godot` and `scripts/ui/main.gd` and hands them to the patcher as
+`SHELL_TITLE`/`SHELL_DESC`/`SHELL_THEME`/`SHELL_BG`. That is the whole design —
+a page that describes a green table it no longer has is worse than no page, and
+an anchor that moves should fail the release rather than silently date the site.
+The patcher refuses to run on an empty value ("that anchor has moved"), so a
+rename in `main.gd` goes red in CI, which is the desired outcome.
+
+The favicon needs no work and none was added: the export already ships exactly
+one `rel="icon"` (the 128 PNG) and one `rel="apple-touch-icon"` (the 180 PNG),
+and the step asserts each is still there **once**. Likewise the icon `sizes` are
+read from the files, so a manifest cannot claim a size the folder does not have.
+
+**What is deliberately not claimed:** this build is not installable as a PWA.
+Chrome wants a `512x512` (or `maskable`) icon and a service worker before it
+offers "add to home screen"; the export ships neither, and generating a 512 from
+`icon.svg` would mean drawing an asset in CI that no artist made. The manifest is
+still worth linking — it is what names the bookmark and paints the phone's splash
+— but nobody should read its presence as installability.
+
+### Content Security Policy, and why it travels as a `<meta>`
+
+GitHub Pages serves this folder as static files and gives no way to set a
+response header on them, so `<meta http-equiv>` is the only CSP available.
+That is a real limit, not a detail: a meta policy cannot use `frame-ancestors`,
+`sandbox`, `report-uri` or `upgrade-insecure-requests`, it only governs what the
+parser has not already seen, and anything a server ought to enforce still has to
+be enforced by a server. What it does buy is the one thing worth having here — an
+inline script that is not the one the build wrote does not run.
+
+The policy the step injects, with the hash filled in at build time:
+
+```
+default-src 'self';
+script-src 'self' 'sha256-…' 'wasm-unsafe-eval';
+style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:;
+connect-src 'self' blob: data:;
+worker-src 'self' blob:
+```
+
+Every source expression there was measured against the exported 4.8 shell in
+Chrome for Testing 159, not inferred from the spec. The boot script is hashed
+rather than the policy opened with `'unsafe-inline'`, which is why this step runs
+last: the hash has to be taken over the bytes that will actually ship.
+
+| Expression | Load-bearing? | What happens when it is removed |
+| --- | --- | --- |
+| `'sha256-…'` in `script-src` | yes | the page never boots; Chrome prints `Executing inline script violates … 'script-src 'self' 'wasm-unsafe-eval'. Either the 'unsafe-inline' keyword, a hash ('sha256-…'), or a nonce ('nonce-…') is required` |
+| `'wasm-unsafe-eval'` | yes | the page never boots (the wasm compile is refused) |
+| `'unsafe-inline'` in `style-src` | yes | refused, and the phone rules go with it: the shell carries its CSS in one inline `<style>` that `Patch web shell for phones` appends to, so no stable hash of it exists; `Applying inline style violates …` and position/overflow revert |
+| `blob:` in `img-src` | yes | `Loading the image 'blob:…' violates …` — the engine builds its cursor and window-icon PNGs as blobs and reads one back as an `<img>` |
+| `data:` in `img-src` / `connect-src`, `blob:` in `connect-src`, all of `worker-src` | no, for the boot path | the game still boots clean. Kept because they cost nothing and the audio worklet and blob URLs are on the interactive path, which the click gates do not exercise |
+
+Two gates keep this honest, both against the packaged zip.
+`Check the phone contract in the packaged artifact` re-hashes the boot script as
+it ships and fails if the policy's hash no longer matches it — which catches
+anything that edits the page after the metadata step, and which is exactly the
+failure mode that would brick a release. And the desktop Chrome step, after its
+clicks, first fails on any `Content Security Policy` console line (the policy
+must not block the game) and then asks the live page to run a script *it* just
+wrote: that script matches no hash, so a browser applying the policy does not run
+it. Measured on the same Chrome and chromedriver the runner uses: with the policy
+in place the probe prints `CSPENFORCE injected inline script ran=not-run` and the
+step passes; with the meta line deleted from the packaged page the same probe
+prints `ran=RAN` and the step goes red. A CSP that had quietly stopped being
+applied — a dropped tag, a policy pushed below the parser's reach — therefore
+fails the release instead of shipping a false sense of one.
+
+On a host that can set headers (a CDN, itch.io with the right configuration, an
+origin of your own), prefer the same string as a `Content-Security-Policy`
+response header, which the browser enforces on the whole document rather than
+from wherever the tag appears in it. The `Web (HTML5) build` section above
+explains why the thread-free export needs no COOP/COEP headers at all, so this
+is the only header real hosting would want to add.
 
 ## Play in the browser (GitHub Pages)
 

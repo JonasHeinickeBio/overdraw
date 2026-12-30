@@ -419,6 +419,428 @@ jobs:
           ls -l "$WEB_DIR"
           echo "shell patch: viewport locked to the device, page pinned, touch-action on the canvas"
 
+
+      # What the page says about itself. Godot's shell ships a <title>, a favicon,
+      # an apple-touch icon and a splash, and nothing else: a link posted anywhere
+      # renders an empty card, a phone tab has no colour to paint its chrome with,
+      # "add to home screen" has no name, and the page has no policy of its own.
+      #
+      # The four things this adds, in one step, because they are the same act —
+      # writing text into <head> — and because the CSP has to be hashed over the
+      # page as it will actually ship, which means after every other edit to it.
+      # The values come out of the project rather than being restated here: the
+      # title and blurb from project.godot, the two colours from the constants in
+      # scripts/ui/main.gd that paint the game, and the icon sizes from the PNG
+      # headers the export wrote. A page that disagrees with the game it is a
+      # picture of is the failure this shape avoids; if one of those anchors moves,
+      # this step says so and the release goes red.
+      #
+      # Why a policy in a <meta> at all: GitHub Pages serves this folder as static
+      # files and gives no way to set a response header on them (docs/BUILD.md,
+      # "Web shell contract"), so <meta http-equiv> is the only CSP available, and
+      # it buys exactly one thing — an inline script that is not the one the build
+      # hashed is a script the browser will not run.
+      - name: Enhance web shell metadata
+        run: |
+          cat > "$RUNNER_TEMP/enhance_web_shell.py" <<'PY'
+          #!/usr/bin/env python3
+          """Post-export enhance: social metadata, the home-screen manifest, a meta CSP.
+
+          Usage: enhance_web_shell.py <path/to/index.html>
+
+          Needs SHELL_URL (the absolute site URL, trailing slash) plus SHELL_TITLE,
+          SHELL_DESC, SHELL_THEME and SHELL_BG. The step that runs this reads those four
+          out of project.godot and scripts/ui/main.gd, so the page cannot drift away from
+          the game it is standing in for, and the URL is the one fact a build has no way
+          to know (it comes out of the Pages settings, not the repository).
+
+          Every piece has the same shape: read what the build already knows, write it into
+          the served page, fail loudly if an anchor has moved. Nothing is invented here —
+          the icons are the ones the export wrote, the favicon and the apple-touch icon are
+          the ones the shell already links, and the CSP is hashed over the shell's own
+          inline boot script rather than opened up with 'unsafe-inline' to make it pass.
+
+          Idempotent on the overdraw-shell-meta marker, like the phone patcher that runs
+          before it. It must run after every other edit to the page: the CSP hash covers
+          the bytes this page will ship with.
+          """
+          import base64
+          import hashlib
+          import json
+          import os
+          import re
+          import struct
+          import sys
+          from html.parser import HTMLParser
+
+          MARKER = "overdraw-shell-meta"
+          CSP_META = '<meta http-equiv="Content-Security-Policy" content="{policy}">'
+
+          # One policy, every source expression measured against the exported 4.8 shell in
+          # a real browser (the ladder is written up in docs/BUILD.md, "Web shell
+          # contract"; dropping each of the four load-bearing ones in turn is what produced
+          # the text Chrome prints for it):
+          #   'self'              index.js, index.wasm, index.pck, the icons, manifest.json
+          #   'sha256-...'        the shell's ONE inline <script>, hashed below
+          #   'wasm-unsafe-eval'  WebAssembly compile, without handing the page an eval()
+          #   style 'unsafe-inline'  the shell carries its CSS in one inline <style> block,
+          #                          which the phone patcher appends to: no hash of it can
+          #                          be stable, and refusing it drops every phone rule
+          #   img/connect blob:   Godot builds the cursor and window-icon PNGs as blobs and
+          #                       reads one of them back as an <img>; data: is the splash
+          # The default-src 'self' also covers manifest.json (manifest-src) and the audio
+          # worklet module (worker-src), both same-origin.
+          CSP = ("default-src 'self'; "
+                 "script-src 'self' '{script}' 'wasm-unsafe-eval'; "
+                 "style-src 'self' 'unsafe-inline'; "
+                 "img-src 'self' data: blob:; "
+                 "connect-src 'self' blob: data:; "
+                 "worker-src 'self' blob:")
+
+          # The icons the web export writes, smallest first. They are only advertised if
+          # they are really there and really square: png_size() reads each IHDR back, so a
+          # `sizes` entry is the file's own measurement and never an assertion.
+          ICON_FILES = ("index.icon.png", "index.apple-touch-icon.png")
+          # The largest square one, used for the social cards: at 180x180 it clears
+          # Twitter's 144x144 minimum for a `summary` image and it is the game's own logo,
+          # which is more than the 800x600 splash (the Godot logo) would say.
+          CARD_ICON = "index.apple-touch-icon.png"
+
+          TITLE_RE = re.compile(r"<title>[^<]*</title>")
+          CHARSET = '<meta charset="utf-8">'
+          INLINE_SCRIPT_RE = re.compile(r"<script>(.*?)</script>", re.S)
+
+
+          class Shell(HTMLParser):
+              """Reads the patched page back the way a browser would, so a malformed
+              injection (an unquoted attribute, a duplicate tag, a broken script) is caught
+              by the parse result and not just by the text being present."""
+
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.metas = []          # (name-or-property, content)
+                  self.links = []          # (rel, href)
+                  self.styles = 0
+                  self.inline_scripts = []
+                  self._in_script = False
+
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "meta":
+                      # Three ways to key a meta: name=, property=, http-equiv=. Reading
+                      # only the first two is how a second CSP hides from the count below.
+                      self.metas.append((a.get("property") or a.get("name")
+                                         or a.get("http-equiv"), a.get("content")))
+                  elif tag == "link":
+                      self.links.append((a.get("rel"), a.get("href")))
+                  elif tag == "style":
+                      self.styles += 1
+                  elif tag == "script" and "src" not in a:
+                      self._in_script = True
+                      self.inline_scripts.append("")
+
+              def handle_data(self, data):
+                  if self._in_script:
+                      self.inline_scripts[-1] += data
+
+              def handle_endtag(self, tag):
+                  if tag == "script":
+                      self._in_script = False
+
+              def values(self, key):
+                  return [v for k, v in self.metas if k == key]
+
+              def value(self, key):
+                  found = self.values(key)
+                  return found[0] if len(found) == 1 else None
+
+              def hrefs(self, rel):
+                  return [h for r, h in self.links if r == rel]
+
+
+          def fail(what):
+              sys.exit(f"FAIL: web shell metadata: {what}")
+
+
+          def need(name, source):
+              value = os.environ.get(name, "")
+              if not value:
+                  fail(f"{name} is empty — this step reads it from {source}, and an empty "
+                       "value means that anchor has moved")
+              return value
+
+
+          def escape(text):
+              """Attribute-safe text. project.godot cannot hold a double quote (it ends the
+              string there) but it can hold an ampersand, and this page is HTML."""
+              return (text.replace("&", "&amp;").replace("<", "&lt;")
+                          .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+          def png_size(path):
+              """(width, height) from a PNG's IHDR, or None if it is not a readable PNG."""
+              try:
+                  with open(path, "rb") as fh:
+                      head = fh.read(24)
+              except OSError:
+                  return None
+              if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+                  return None
+              return struct.unpack(">II", head[16:24])
+
+
+          def icon_entries(directory):
+              """Manifest icons from the square PNGs that are actually in the export."""
+              entries, notes = [], []
+              for name in ICON_FILES:
+                  size = png_size(os.path.join(directory, name))
+                  if size is None:
+                      notes.append(f"{name} is not in the export folder")
+                      continue
+                  if size[0] != size[1]:
+                      notes.append(f"{name} is {size[0]}x{size[1]}, not square")
+                      continue
+                  entries.append({"src": name, "sizes": f"{size[0]}x{size[1]}",
+                                  "type": "image/png", "purpose": "any"})
+              return entries, notes
+
+
+          def main(path):
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      src = fh.read()
+              except OSError as err:
+                  fail(f"cannot read {path}: {err}")
+
+              if MARKER in src:
+                  print(f"enhance: {path} already carries the {MARKER} tags, nothing to do")
+                  return 0
+
+              url = need("SHELL_URL", "the step's SHELL_URL env").rstrip("/") + "/"
+              if not url.startswith("https://"):
+                  fail(f"SHELL_URL must be absolute over https, got {url!r}")
+              title = need("SHELL_TITLE", "config/name in project.godot")
+              desc = need("SHELL_DESC", "config/description in project.godot")
+              theme = need("SHELL_THEME", 'the HIT button colour in scripts/ui/main.gd')
+              background = need("SHELL_BG", 'const BG in scripts/ui/main.gd')
+              for name, colour in (("SHELL_THEME", theme), ("SHELL_BG", background)):
+                  if not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
+                      fail(f"{name} must be #rrggbb, got {colour!r}")
+
+              # Anchors first: everything below injects relative to these, and a shell that
+              # changed format has to fail the build here rather than ship a half-tagged page.
+              if src.count(CHARSET) != 1:
+                  fail(f"expected exactly one {CHARSET} to put the CSP after, found "
+                       f"{src.count(CHARSET)} — Godot changed its template, re-read it "
+                       "before patching")
+              if len(TITLE_RE.findall(src)) != 1:
+                  fail(f"expected exactly one <title>, found {len(TITLE_RE.findall(src))}")
+              inline = INLINE_SCRIPT_RE.findall(src)
+              if len(inline) != 1:
+                  fail(f"expected exactly one inline <script> in the shell, found "
+                       f"{len(inline)} — the CSP hash is computed over that one script")
+              if 'http-equiv="Content-Security-Policy"' in src:
+                  fail("the exported shell already ships a CSP meta; decide which one wins "
+                       "instead of shipping two")
+
+              directory = os.path.dirname(os.path.abspath(path)) or "."
+              body = inline[0]
+              digest = base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode()
+              policy = CSP.format(script=f"sha256-{digest}")
+
+              head = "\n".join([
+                  f"\t\t<!-- {MARKER}: the social card, home-screen and policy tags the "
+                  '"Enhance web\n\t\t     shell metadata" step of .github/workflows/'
+                  'release.yml adds.\n\t\t     docs/BUILD.md, "Web shell contract". -->',
+                  f'\t\t<meta name="description" content="{escape(desc)}">',
+                  '\t\t<meta property="og:type" content="website">',
+                  f'\t\t<meta property="og:site_name" content="{escape(title)}">',
+                  f'\t\t<meta property="og:title" content="{escape(title)}">',
+                  f'\t\t<meta property="og:description" content="{escape(desc)}">',
+                  f'\t\t<meta property="og:url" content="{escape(url)}">',
+                  f'\t\t<meta property="og:image" content="{escape(url + CARD_ICON)}">',
+                  # `summary`, not `summary_large_image`: the only square PNG the export
+                  # ships is 180x180 (read off the file below), and a large card wants
+                  # 600x316. A 128 or 180 square tile is what this page can honestly show.
+                  '\t\t<meta name="twitter:card" content="summary">',
+                  f'\t\t<meta name="twitter:title" content="{escape(title)}">',
+                  f'\t\t<meta name="twitter:description" content="{escape(desc)}">',
+                  f'\t\t<meta name="twitter:image" content="{escape(url + CARD_ICON)}">',
+                  f'\t\t<meta name="theme-color" content="{theme}">',
+                  '\t\t<link rel="manifest" href="manifest.json">',
+              ])
+
+              patched = src.replace(CHARSET, CHARSET + "\n\t\t" + CSP_META.format(policy=policy), 1)
+              patched = TITLE_RE.sub(lambda m: m.group(0) + "\n" + head, patched, count=1)
+
+              entries, notes = icon_entries(directory)
+              doc = {
+                  "name": title,
+                  "short_name": title,
+                  "description": desc,
+                  # Relative, like the icons: the same zip has to be correct at the Pages
+                  # project-page path, at an itch.io subpath and on localhost:8123.
+                  "start_url": ".",
+                  "scope": ".",
+                  "display": "standalone",
+                  "background_color": background,
+                  "theme_color": theme,
+              }
+              if entries:
+                  doc["icons"] = entries
+              doc_path = os.path.join(directory, "manifest.json")
+              with open(doc_path, "w", encoding="utf-8") as fh:
+                  json.dump(doc, fh, indent=2)
+                  fh.write("\n")
+
+              # ---- the page must still be the page, and now say what this step claims ----
+              if "GODOT_THREADS_ENABLED = false" not in patched:
+                  fail("patching dropped the engine config line")
+              if patched.count(CSP_META.format(policy=policy)) != 1:
+                  fail("the CSP meta did not land verbatim")
+              if patched.count("</style>") != src.count("</style>"):
+                  fail("patching changed how many </style> the page has")
+              if len(patched) <= len(src):
+                  fail("patching made the file no larger")
+
+              shell = Shell()
+              shell.feed(patched)
+              shell.close()
+              if len(shell.values("viewport")) != 1:
+                  fail(f"a browser parses {len(shell.values('viewport'))} viewport metas, want 1")
+              if shell.styles != 1:
+                  fail(f"a browser sees {shell.styles} style elements, expected 1 — the "
+                       "injection broke the shell's own block")
+              if len(shell.values("Content-Security-Policy")) != 1:
+                  fail(f"a browser sees {len(shell.values('Content-Security-Policy'))} CSP "
+                       "metas, want 1")
+              if shell.inline_scripts[0] != body:
+                  fail("the inline boot script the CSP was hashed over is no longer "
+                       "byte-identical — the hash would not match and the game would not boot")
+              for rel in ("manifest", "icon", "apple-touch-icon"):
+                  found = shell.hrefs(rel)
+                  if len(found) != 1:
+                      fail(f"a browser sees {len(found)} rel={rel} links, want exactly 1 "
+                           "(the shell ships the favicon and the apple-touch icon itself)")
+              if shell.hrefs("manifest") != ["manifest.json"]:
+                  fail(f"the manifest link parses as {shell.hrefs('manifest')!r}")
+              for key in ("viewport", "description", "og:type", "og:site_name", "og:title",
+                          "og:description", "og:url", "og:image", "twitter:card",
+                          "twitter:title", "twitter:description", "twitter:image",
+                          "theme-color"):
+                  if shell.value(key) is None:
+                      fail(f"{key!r} is not exactly one well-formed meta tag after parsing")
+              if shell.value("og:url") != escape(url):
+                  fail(f"og:url parses as {shell.value('og:url')!r}, want {escape(url)!r}")
+              if shell.value("theme-color") != theme:
+                  fail(f"theme-color parses as {shell.value('theme-color')!r}, want {theme!r}")
+
+              with open(path, "w", encoding="utf-8") as fh:
+                  fh.write(patched)
+              print(f"enhanced {path}: {len(src)} -> {len(patched)} bytes")
+              print(f"  theme-color {theme} (main.gd), background {background}, "
+                    f"og:url {url}")
+              print(f"  CSP script-src hash sha256-{digest}")
+              print(f"  {doc_path}: "
+                    + (f"icons {' '.join(e['sizes'] for e in entries)}" if entries
+                       else "NO ICONS (" + "; ".join(notes) + ")"))
+              return 0
+
+
+          if __name__ == "__main__":
+              if len(sys.argv) != 2:
+                  fail("usage: enhance_web_shell.py <index.html>")
+              sys.exit(main(sys.argv[1]))
+          PY
+          # The URL the page is reached at is the one fact a build cannot derive
+          # from the repository (Pages settings own it), so it is spelled out here
+          # and nowhere else in the pipeline.
+          export SHELL_URL="https://jonasheinickebio.github.io/overdraw/"
+          # The four project-owned values, read out of the files that define them.
+          # An empty one is a moved anchor, which the patcher reports as such.
+          export SHELL_TITLE="$(sed -n 's|^config/name="\([^"]*\)".*|\1|p' project.godot)"
+          export SHELL_DESC="$(sed -n 's|^config/description="\([^"]*\)".*|\1|p' project.godot)"
+          export SHELL_THEME="#$(sed -n 's|.*_big_button("HIT (draw)", Color("#\([0-9a-fA-F]\{6\}\)").*|\1|p' scripts/ui/main.gd)"
+          export SHELL_BG="#$(sed -n 's|^const BG := Color("#\([0-9a-fA-F]\{6\}\)").*|\1|p' scripts/ui/main.gd)"
+          echo "metadata source: ${SHELL_TITLE} / ${SHELL_THEME} (table green) / ${SHELL_BG} (page) from main.gd"
+          # Twice, because not double-injecting is part of the contract.
+          python3 "$RUNNER_TEMP/enhance_web_shell.py" "$WEB_OUT"
+          python3 "$RUNNER_TEMP/enhance_web_shell.py" "$WEB_OUT"
+          # The gate reads the page back rather than trusting the script's word.
+          # Occurrences (grep -o), not lines: two tags squeezed onto one line are
+          # still two tags.
+          for tag in 'overdraw-shell-meta' \
+                     '<meta http-equiv="Content-Security-Policy"' \
+                     '<link rel="manifest"' \
+                     '<meta name="theme-color"' \
+                     '<meta property="og:url"' \
+                     '<meta name="description"'; do
+            n="$(grep -o "$tag" "$WEB_OUT" | wc -l)"
+            [ "$n" = 1 ] \
+              || { echo "FAIL: $WEB_OUT carries $n copies of $tag, want exactly 1"; exit 1; }
+          done
+          # The two card vocabularies key their tags differently and the grep has
+          # to match each one: Open Graph is a `property=`, Twitter Card is a
+          # `name=`. Checking both with the wrong attribute is how a real tag
+          # would be called missing here (and a missing one, present).
+          for prop in og:type og:site_name og:title og:description og:image; do
+            grep -q "property=\"$prop\"" "$WEB_OUT" \
+              || { echo "FAIL: no <meta property=\"$prop\"> in $WEB_OUT"; exit 1; }
+          done
+          for key in twitter:card twitter:title twitter:description twitter:image; do
+            grep -q "name=\"$key\"" "$WEB_OUT" \
+              || { echo "FAIL: no <meta name=\"$key\"> in $WEB_OUT"; exit 1; }
+          done
+          # The favicon and the apple-touch icon are the export's own work; the
+          # contract is that this step did not add a second of either.
+          for rel in 'rel="icon"' 'rel="apple-touch-icon"'; do
+            n="$(grep -o "$rel" "$WEB_OUT" | wc -l)"
+            [ "$n" = 1 ] \
+              || { echo "FAIL: $WEB_OUT carries $n $rel links, want the one the export writes"; exit 1; }
+          done
+          # The manifest has to be the file the page points at, and has to say the
+          # things that make a manifest worth linking: a name, a display mode, the
+          # two colours, and icons whose declared size is the file's real one.
+          python3 - "$WEB_DIR/manifest.json" "$SHELL_THEME" "$SHELL_BG" <<'PY'
+          import json, os, struct, sys
+          path, theme, background = sys.argv[1], sys.argv[2], sys.argv[3]
+          doc = json.load(open(path, encoding="utf-8"))
+          want = {"name", "short_name", "description", "start_url", "scope",
+                  "display", "background_color", "theme_color", "icons"}
+          missing = sorted(want - set(doc))
+          if missing:
+              sys.exit(f"FAIL: {path} has no {', '.join(missing)}")
+          if doc["display"] != "standalone":
+              sys.exit(f"FAIL: display is {doc['display']!r}, want standalone")
+          for key, got in (("theme_color", doc["theme_color"]),
+                           ("background_color", doc["background_color"])):
+              if got.lower() != (theme if key == "theme_color" else background).lower():
+                  sys.exit(f"FAIL: {key} is {got!r}, main.gd says "
+                           f"{(theme if key == 'theme_color' else background)!r}")
+          if not doc["icons"]:
+              sys.exit("FAIL: the manifest declares no icons; the export writes "
+                       "index.icon.png and index.apple-touch-icon.png, so either "
+                       "they stopped shipping or the manifest build is wrong")
+          for icon in doc["icons"]:
+              real = struct.unpack(">II", open(os.path.join(os.path.dirname(path),
+                                                            icon["src"]), "rb").read()[16:24])
+              if icon["sizes"] != f"{real[0]}x{real[1]}":
+                  sys.exit(f"FAIL: {icon['src']} declares {icon['sizes']}, it is "
+                           f"really {real[0]}x{real[1]}")
+          print(f"manifest: {doc['name']}, {doc['display']}, "
+                f"icons {' '.join(i['sizes'] for i in doc['icons'])}, "
+                f"theme {doc['theme_color']}")
+          PY
+          # Nothing the phone contract rests on may have moved: one viewport meta,
+          # one overdraw-mobile marker, the thread-free config line. The packaged
+          # artifact is asserted again in "Check the phone contract".
+          test "$(grep -c '<meta name="viewport"' "$WEB_OUT")" -eq 1
+          test "$(grep -o 'overdraw-mobile' "$WEB_OUT" | wc -l)" -eq 1 \
+            || { echo "FAIL: the phone patch is gone or doubled in $WEB_OUT"; exit 1; }
+          grep -q 'GODOT_THREADS_ENABLED = false' "$WEB_OUT"
+          ls -l "$WEB_DIR"
+          echo "shell metadata: og/twitter card tags, theme-colour, manifest + manifest.json, and a CSP hashed over the shell's own boot script"
+
       # One zip, entries at the archive root: `unzip -d anywhere && open
       # index.html`, and it is what itch.io/GitHub Pages want (they reject a
       # nested folder or need an index.html at the top level). The same bytes
@@ -468,7 +890,10 @@ jobs:
           cmp overdraw-web.zip "$WEB_ZIP"
           unzip -qo "$WEB_ZIP" -d unpacked
           cd unpacked
-          for f in index.html index.js index.wasm index.pck; do
+          # The four engine files, plus what the page contract added: the manifest
+          # the page links, and the two icons that manifest declares.
+          for f in index.html index.js index.wasm index.pck manifest.json \
+                   index.icon.png index.apple-touch-icon.png; do
             test -s "$f" || { echo "FAIL: $f missing or empty in $WEB_ZIP"; exit 1; }
           done
           [ "$(od -An -tx1 -N4 index.wasm | tr -d ' \n')" = "0061736d" ] \
@@ -485,12 +910,13 @@ jobs:
             sleep 0.2
           done
           [ "$ready" = yes ] || { echo "FAIL: local server never came up"; exit 1; }
-          for f in index.html index.js index.wasm index.pck; do
+          for f in index.html index.js index.wasm index.pck manifest.json \
+                   index.icon.png index.apple-touch-icon.png; do
             code="$(curl -s -o /dev/null -w '%{http_code}' -I "http://127.0.0.1:8123/$f")"
             echo "GET /$f -> $code"
             [ "$code" = "200" ] || { echo "FAIL: /$f served as $code"; exit 1; }
           done
-          echo "web smoke: checksum verifies, wasm is wasm, all four files serve"
+          echo "web smoke: checksum verifies, wasm is wasm, all seven files serve"
 
       # Boot gate for the browser build. Installs real Chrome plus the matching
       # chromedriver, then drives it over the W3C WebDriver HTTP protocol with the
@@ -879,6 +1305,44 @@ jobs:
                            f"Frames: {FRAMES}")
               print(f"click proof: empty-space {c_pct:.3f}% (ceiling {CONTROL_MAX}%), "
                     f"START {s_pct:.1f}% (floor {START_MIN}%), HIT {t_pct:.3f}% (floor {HIT_MIN}%)")
+
+              # The page ships a meta Content-Security-Policy (see "Enhance web
+              # shell metadata"), which is the only kind GitHub Pages can carry —
+              # so two things are worth gating here, in this order.
+              #
+              # (1) It must not block the game. The boot loop above drained the
+              # console only until the first canvas size, so drain again: anything
+              # the policy refused during the clicks shows up here, and the whole
+              # point of hashing the shell's own boot script instead of writing
+              # 'unsafe-inline' is that the engine still gets to run.
+              for e in call("POST", f"/session/{sid}/log", {"type": "browser"}):
+                  lines.append(e.get("message", "").strip())
+              blocked = [l for l in lines if "Content Security Policy" in l]
+              if blocked:
+                  sys.exit("FAIL: the shipped meta CSP refused something the game needs, "
+                           "during boot or during the clicks:\n  " + "\n  ".join(blocked)
+                           + f"\n  Frames: {FRAMES}")
+              lines.append("CSPCLEAN 0 policy refusals across boot, both clicks and the frames")
+
+              # (2) It must still be a policy and not a comment: ask the page to run
+              # an inline script that is not part of the build. Hashed-in or not, a
+              # script this step wrote just now matches no hash. Measured with the
+              # same two pages in a local browser, the marker reads "RAN" on the
+              # unpatched shell (no policy) and "not-run" on this one. It goes in
+              # the DOM rather than a JS variable because the driver may evaluate
+              # in a different world than the page's own scripts.
+              js("const s = document.createElement('script');"
+                 "s.textContent = 'document.documentElement.dataset.cspProbe=\"RAN\";';"
+                 "document.head.appendChild(s);")
+              time.sleep(0.6)
+              verdict = js("return document.documentElement.dataset.cspProbe || 'not-run';")
+              lines.append(f"CSPENFORCE injected inline script ran={verdict} "
+                           "(want not-run: the policy stops a script the build did not write)")
+              if verdict != "not-run":
+                  sys.exit("FAIL: the page executed an inline script this probe injected, "
+                           f"marker {verdict!r} — the shipped meta CSP is not being applied. "
+                           "A <meta> policy only governs what the parser has not seen yet, so "
+                           "check the tag is still the first thing in <head> after charset.")
           finally:
               emit()
               try:
@@ -937,6 +1401,11 @@ jobs:
       # see at all: the viewport meta that ships, the canvas rect the page has to
       # hold at phone size, and whether a touch event — not a mouse event — reaches
       # a Control.
+      # Everything the two shell steps write, read back out of the zip the Release
+      # actually carries: the phone contract first, then the page contract (the
+      # metadata, the manifest file itself, and the CSP hash re-computed over the
+      # script as it ships). Both halves run against the artifact rather than
+      # against the working file, which is what makes them worth the second unzip.
       - name: Check the phone contract in the packaged artifact
         run: |
           set -uo pipefail
@@ -968,6 +1437,51 @@ jobs:
           grep -q 'GODOT_THREADS_ENABLED = false' "$page" \
             || { echo "FAIL: $WEB_ZIP is not the thread-free build ($blame)"; exit 1; }
           echo "phone contract: $WEB_ZIP ships one locked viewport meta ($meta)"
+
+          # ---- the page contract, same artifact ----
+          blame2='check the "Enhance web shell metadata" step: it runs before "Package web build", so whatever it wrote is what ships'
+          for tag in 'overdraw-shell-meta' \
+                     '<meta http-equiv="Content-Security-Policy"' \
+                     '<link rel="manifest"' \
+                     '<meta name="theme-color"' \
+                     '<meta property="og:url"' \
+                     '<meta property="og:title"' \
+                     '<meta property="og:description"' \
+                     '<meta property="og:type"' \
+                     '<meta name="twitter:card"' \
+                     '<meta name="description"'; do
+            n="$(grep -o "$tag" "$page" | wc -l)"
+            [ "$n" = 1 ] \
+              || { echo "FAIL: $WEB_ZIP carries $n copies of $tag, want exactly 1 ($blame2)"; exit 1; }
+          done
+          # The manifest has to be inside the zip, not just linked: Pages deploys
+          # this folder, so a link to a file that did not ship is a 404 on a phone.
+          test -s dist/phone-smoke/manifest.json \
+            || { echo "FAIL: $page links manifest.json but $WEB_ZIP does not carry it ($blame2)"; exit 1; }
+          # And the CSP has to still describe this page. The hash is computed when
+          # the step writes it, over the script that was in the file at that
+          # moment; recomputing it here from the shipped bytes is what catches
+          # anything that edited the boot script afterwards, because a policy
+          # whose hash no longer matches is a page that does not boot.
+          python3 - "$page" <<'PY' || exit 1
+          import base64, hashlib, re, sys
+          page = sys.argv[1]
+          src = open(page, encoding="utf-8").read()
+          inline = re.findall(r"<script>(.*?)</script>", src, re.S)
+          if len(inline) != 1:
+              sys.exit(f"FAIL: {page} carries {len(inline)} inline scripts, want 1")
+          want = "'sha256-" + base64.b64encode(
+              hashlib.sha256(inline[0].encode("utf-8")).digest()).decode() + "'"
+          csp = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', src)
+          if not csp:
+              sys.exit(f"FAIL: {page} has no CSP meta to check the hash against")
+          if want not in csp.group(1):
+              sys.exit(f"FAIL: the shipped CSP does not hash the shipped boot script:\n"
+                       f"  policy: {csp.group(1)}\n  want:   {want}\n"
+                       f"  the script changed after the metadata step hashed it")
+          print(f"csp hash: {want} matches the boot script inside {page}")
+          PY
+          echo "page contract: $WEB_ZIP ships the card/manifest/theme tags once each, manifest.json beside them, and a CSP that still hashes its own boot script"
 
       # Serves the unpacked artifact on :8061 (the desktop gate keeps :8060, so the
       # two never share a socket) exactly as a player would: plain static files.
