@@ -28,7 +28,7 @@ banked points carry across rounds.
 | Constraint | Value | Source |
 |---|---|---|
 | Minimum seats | 2 | `game_state.gd:54` (`assert(player_names.size() >= 2)`) |
-| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli.gd:202-204`; UI seat spinner 2–8, default 3, `main.gd:123` |
+| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli.gd:202-204`; UI seat spinner 2–8, default 3, `main.gd:133` |
 | Teams | None — every seat plays for itself | `player.gd` holds one `total_score` per seat |
 
 Every rule below is seat-count agnostic; only the dealer rotation (`§3.2`) and
