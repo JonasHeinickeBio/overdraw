@@ -68,9 +68,9 @@ body:
     id: engine
     attributes:
       label: Godot version
-      description: The project targets 4.3 (`config/features` in project.godot).
+      description: The project targets 4.8 (`config/features` in project.godot).
       options:
-        - "4.3 (project target)"
+        - "4.8 (project target)"
         - 4.x other — say which below
         - Not running Godot myself (CLI only / CI)
         - Not sure

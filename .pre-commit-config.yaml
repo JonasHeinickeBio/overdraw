@@ -1,4 +1,4 @@
-# Pre-commit hooks for Overdraw (Godot 4.3 / GDScript).
+# Pre-commit hooks for Overdraw (Godot 4.8 / GDScript).
 #
 # Install once:   pre-commit install
 # Run on demand:  pre-commit run --all-files
