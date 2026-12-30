@@ -13,7 +13,7 @@ together, UI-only changes separate). Delete this comment before submitting.
 
 ## Verification
 
-- [ ] `tools/check.sh` green (import → parse check → GUT)
+- [ ] `tools/check.sh` green (all six stages)
 - [ ] New or changed behaviour covered by a test
 - [ ] No AI attribution in commits — no `Co-Authored-By:` trailers, no "Generated with …" lines
 - [ ] No secrets, telemetry, or new third-party addons added
