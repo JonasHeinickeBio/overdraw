@@ -1,10 +1,11 @@
 name: Release
 
 # Tag-triggered build (v*) plus manual runs from the Actions tab. Every push of a
-# v* tag also publishes (or tops up) a GitHub Release with the Linux binary and
-# the browser (HTML5) build attached, and ships the same browser build to GitHub
-# Pages so the game is playable from a link. Tests live in ci.yml; this workflow
-# only exports, smokes, publishes and deploys.
+# v* tag also publishes (or tops up) a GitHub Release with the Linux binary, the
+# Windows binary and the browser (HTML5) build attached, takes the release's own
+# notes out of CHANGELOG.md, and ships the same browser build to GitHub Pages so
+# the game is playable from a link. Tests live in ci.yml; this workflow only
+# exports, smokes, publishes and deploys.
 #
 # Pushes to main trigger exactly one job: verify-latest-downloads, the tripwire
 # on the published durable (/releases/latest/download/) asset names. The export
@@ -17,6 +18,15 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      wine_experiment:
+        description: "Install wine64 and time every phase (measurement only; never fails the job)"
+        type: choice
+        required: false
+        default: "no"
+        options:
+          - "no"
+          - "yes"
 
 permissions:
   contents: write # gh release create/upload on tag pushes
@@ -30,6 +40,12 @@ env:
   GODOT_RELEASE: "4.8-stable"
   PRESET: "Linux/X11"
   OUT: "build/overdraw.x86_64"
+  # Windows desktop, third preset: the platform name is what --export-release
+  # matches (EditorExportPlatformWindows::set_name in 4.8 is "Windows Desktop"),
+  # and the asset is version-free like the Linux one, so both names below are
+  # already the durable /releases/latest/download/ URLs.
+  WIN_PRESET: "Windows Desktop"
+  WIN_OUT: "build/overdraw.exe"
   # The web export is a folder of static files; export_path is its index.html
   # and the engine/game-data files are written next to it.
   WEB_PRESET: "Web"
@@ -38,7 +54,7 @@ env:
 
 jobs:
   export:
-    name: Export Linux x86_64 + Web
+    name: Export Linux + Windows + Web
     runs-on: ubuntu-latest
     # Tag pushes and workflow_dispatch, as before the main-branch tripwire job
     # below joined this workflow: `github.event_name != 'push'` is the dispatch
@@ -61,21 +77,28 @@ jobs:
           sudo install -m755 "/tmp/godot/Godot_v${GODOT_RELEASE}_linux.x86_64" /usr/local/bin/godot
           godot --version
 
-      # The tpz is one ~1.07 GB asset that carries every platform's templates;
-      # only the Linux and Web ones are extracted (all Linux arches, so changing
-      # binary_format/architecture needs no new step). Godot looks for them in
-      # ~/.local/share/godot/export_templates/<ver>.stable/ and needs the
-      # bundled version.txt to accept them. The web templates stay .zip on disk
+      # The tpz is one 1.35 GB asset (measured: 1,351,038,273 bytes on 4.8-stable)
+      # that carries every platform's templates, so adding a platform costs no
+      # extra download at all — only the bytes it takes to unzip. Linux and Web
+      # are extracted whole (all Linux arches, so changing binary_format or
+      # architecture needs no new step); Windows extracts just the one
+      # architecture this project ships, x86_64: the 104.5 MB release template and
+      # its 193 KB console wrapper, out of the 622 MB the twelve windows_* members
+      # would cost. Godot looks for templates in
+      # ~/.local/share/godot/export_templates/<ver>.stable/ and needs the bundled
+      # version.txt to accept them. The web templates stay .zip on disk
       # (unlike linux_*, which are bare executables) — Godot unpacks the one the
       # preset selects at export time, and picks web_nothreads_release.zip when
       # variant/thread_support=false, so all four variants are kept.
-      - name: Install Linux and Web export templates
+      - name: Install Linux, Windows and Web export templates
         run: |
           curl -sSL -o /tmp/templates.tpz \
             "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
           tpl="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
           mkdir -p "$tpl" /tmp/templates
-          unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/web_*' 'templates/version.txt' -d /tmp/templates
+          unzip -qo /tmp/templates.tpz 'templates/linux_*' 'templates/web_*' \
+            'templates/windows_release_x86_64.exe' 'templates/windows_release_x86_64_console.exe' \
+            'templates/version.txt' -d /tmp/templates
           mv /tmp/templates/templates/* "$tpl"/
           ls -l "$tpl"
 
@@ -93,6 +116,15 @@ jobs:
       # 4.8's web export plugin reads (platform/web/export/export_plugin.cpp),
       # and thread_support=false selects the web_nothreads_* template so the
       # page runs on plain static hosting without COOP/COEP headers.
+      # preset.2 is the Windows build, and its option names are the ones
+      # platform/windows/export/export_plugin.cpp registers on 4.8 (plus the PC
+      # base class's, in editor/export/editor_export_platform_pc.cpp). Two of them
+      # are load-bearing rather than decorative: export_console_wrapper=2 is what
+      # also copies the template's console stub, because the Godot Windows release
+      # template is a GUI-subsystem executable and prints nothing to a terminal
+      # without it — and this project's shipped asset is also its agent CLI.
+      # codesign/enable=false is the honest default: there is no certificate on a
+      # CI runner, so the asset ships unsigned and SmartScreen will warn.
       - name: Write export preset
         run: |
           cat > export_presets.cfg <<'CFG'
@@ -170,6 +202,58 @@ jobs:
           progressive_web_app/icon_512x512=""
           progressive_web_app/background_color=Color(0, 0, 0, 1)
           ; PRESET END
+
+          ; PRESET BEGIN
+          [preset.2]
+
+          name="Windows Desktop"
+          platform="Windows Desktop"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter="tests/*,addons/gut/*"
+          export_path="build/overdraw.exe"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+          script_export_mode=2
+
+          [preset.2.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          debug/export_console_wrapper=2
+          debug/export_debug_symbols=0
+          binary_format/embed_pck=true
+          texture_format/s3tc_bptc=true
+          texture_format/etc2_astc=false
+          shader_baker/enabled=false
+          binary_format/architecture="x86_64"
+          codesign/enable=false
+          codesign/timestamp=true
+          codesign/digest_algorithm=1
+          codesign/description=""
+          codesign/custom_options=PackedStringArray()
+          application/modify_resources=true
+          application/icon=""
+          application/console_wrapper_icon=""
+          application/icon_interpolation=4
+          application/file_version=""
+          application/product_version=""
+          application/company_name=""
+          application/product_name=""
+          application/file_description=""
+          application/copyright=""
+          application/trademarks=""
+          application/export_angle=0
+          application/export_d3d12=0
+          application/d3d12_agility_sdk_multiarch=true
+          ; PRESET END
           CFG
 
       - name: Export ${{ env.PRESET }}
@@ -240,6 +324,315 @@ jobs:
           fi
           grep -q "unknown command 'not-a-command'" bogus.log
           echo "smoke: checksum verifies, exported binary boots, shipped CLI plays both ways, errors exit non-zero"
+
+      # Third preset, same engine and same import cache: the Windows desktop build.
+      # Cross-exporting from Linux needs no toolchain beyond the template — Godot's
+      # Windows templates are prebuilt, embed_pck appends the pack to a copy of the
+      # template, and the version/icon resources are rewritten in-process by the
+      # editor (no mingw, no wine, no signing). Measured on 4.8-stable, from a local
+      # run of this exact preset: 5.7 s to export, and the two files it writes are
+      # overdraw.exe (104,556,128 bytes) and overdraw.console.exe (90,313).
+      #
+      # The console stub is not decoration. The release template is a GUI-subsystem
+      # executable, so a terminal that runs overdraw.exe gets no stdout back — and
+      # this project's shipped binary is also its agent CLI, which docs/BUILD.md
+      # already advertises for native exports. overdraw.console.exe is the
+      # console-subsystem launcher for the same game, which is what
+      # debug/export_console_wrapper=2 copies out of the template directory.
+      - name: Export ${{ env.WIN_PRESET }}
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-release "$WIN_PRESET" "$WIN_OUT"
+          ls -l build
+
+      # What can be proven about a Windows binary on a Linux runner without running
+      # it, and what cannot. Proven here, against the bytes as they ship: each file
+      # is a PE32+ x86-64 executable with the subsystem it is supposed to have; the
+      # resource pack embedded in overdraw.exe parses with Godot's own header rules,
+      # its trailer agrees with its own byte count, every one of its entries hashes
+      # to the md5 its directory records, no entry points outside the file, and its
+      # file table — path, size and md5 of real data — is identical to the table
+      # inside the Linux binary that the step above just ran and played. The game
+      # inside the .exe is therefore the same game the Linux smoke exercised, which
+      # is as close to a proof of life as a runner without Windows gets. NOT proven,
+      # and not claimed: that it starts. The next step tries wine and records the
+      # verdict either way; docs/BUILD.md says which half is unproven.
+      - name: Verify Windows export
+        run: |
+          cat > "$RUNNER_TEMP/verify_windows_export.py" <<'PY'
+          #!/usr/bin/env python3
+          """Verify a Godot Windows export on a host that cannot run it.
+          
+          Usage: verify_windows_export.py <overdraw.exe> <overdraw.x86_64>
+          
+          Checks the PE header of the exported executable and of the console
+          wrapper, then reads the resource pack embedded in both the Windows and
+          the Linux binary (the layout is Godot's own, core/io/file_access_pack.cpp)
+          and fails unless the two file tables agree entry for entry.
+          """
+          import hashlib
+          import struct
+          import sys
+          
+          MAGIC = 0x43504447  # "GDPC"
+          
+          
+          def die(what):
+              sys.exit(f"FAIL: windows export: {what}")
+          
+          
+          def pe(path):
+              """(machine, subsystem) of a PE file, or die trying."""
+              data = open(path, "rb").read()
+              if data[:2] != b"MZ":
+                  die(f"{path} does not start with MZ — it is not an executable")
+              off = struct.unpack_from("<I", data, 0x3C)[0]
+              if data[off:off + 4] != b"PE\0\0":
+                  die(f"{path} has no PE signature at {off:#x}")
+              machine = struct.unpack_from("<H", data, off + 4)[0]
+              # Optional header: magic at +24 says PE32+ (0x20B), subsystem at +68.
+              pe32plus = struct.unpack_from("<H", data, off + 24)[0] == 0x20B
+              subsystem = struct.unpack_from("<H", data, off + 24 + 68)[0]
+              if not pe32plus:
+                  die(f"{path} is not PE32+ (optional-header magic {pe32plus:#x}); "
+                      "the preset asks for binary_format/architecture=x86_64")
+              return data, machine, subsystem
+          
+          
+          def pack(data):
+              """{(path, size, md5)} for the Godot pack inside an executable.
+          
+              Every entry's recorded md5 is recomputed from the file's own bytes, so the
+              table this returns is a verified claim about real data, not a directory that
+              could have been copied over intact while the payload rotted underneath it.
+              """
+              pos = 0
+              while True:
+                  pos = data.find(b"GDPC", pos)
+                  if pos < 0:
+                      return None
+                  try:
+                      ver = struct.unpack_from("<I", data, pos + 4)[0]
+                      if ver not in (2, 3, 4):
+                          raise ValueError("not a pack header")
+                      # PackFlags in core/io/file_access_pack.h: bit 1 (rel filebase) is
+                      # normal for V4; an encrypted or sparse directory is not something a
+                      # post-export gate can read without a key, and the preset asks for
+                      # neither (encrypt_pck=false).
+                      flags = struct.unpack_from("<I", data, pos + 20)[0]
+                      if flags & 0b101:
+                          die(f"pack directory flags {flags:#b}: encrypted or sparse pack, "
+                              "which this verifier cannot read")
+                      file_base = struct.unpack_from("<Q", data, pos + 24)[0]
+                      if ver in (3, 4):
+                          dir_off = struct.unpack_from("<Q", data, pos + 32)[0]
+                          entries_at = pos + dir_off
+                          base = pos + file_base
+                      else:
+                          entries_at = pos + 104
+                          base = file_base
+                      count = struct.unpack_from("<I", data, entries_at)[0]
+                      if not 0 < count < 1000:
+                          raise ValueError(f"implausible file count {count}")
+                      q = entries_at + 4
+                      found = set()
+                      for _ in range(count):
+                          sl = struct.unpack_from("<I", data, q)[0]
+                          if sl > 4096:
+                              raise ValueError("implausible path length")
+                          q += 4
+                          name = data[q:q + sl].decode("utf-8").strip("\x00 ")
+                          q += sl
+                          ofs, size = struct.unpack_from("<QQ", data, q)
+                          q += 16
+                          md5 = data[q:q + 16].hex()
+                          q += 16
+                          fflags = struct.unpack_from("<I", data, q)[0]
+                          q += 4
+                          if fflags:
+                              die(f"pack entry {name!r} carries file flags {fflags:#x} "
+                                  "(encrypted/removed/delta) — not a plain export")
+                          if not 0 <= base + ofs + size <= len(data):
+                              die(f"pack entry {name!r} points outside the file")
+                          # The directory's md5 is a claim about bytes; check it against the
+                          # bytes. Without this, a corrupt pack body would still compare equal
+                          # to the other binary's directory and the check would prove nothing.
+                          body = data[base + ofs:base + ofs + size]
+                          actual = hashlib.md5(body).hexdigest()
+                          if actual != md5:
+                              die(f"pack entry {name!r} hashes to {actual}, the directory "
+                                  f"records {md5}")
+                          found.add((name, size, md5))
+                      # Godot's self-contained-executable trailer, written by
+                      # EditorExportPlatform::save_pack: the pack body is padded to
+                      # keep (body + 12) a multiple of 8, then {u64 pack size, u32
+                      # GDPC} closes the file, so the header position is checkable.
+                      pck_size = struct.unpack_from("<Q", data, len(data) - 12)[0]
+                      if struct.unpack_from("<I", data, len(data) - 4)[0] != MAGIC:
+                          die("no GDPC trailer at end of file: the pack is not embedded")
+                      if pos + pck_size != len(data) - 12:
+                          die(f"trailer puts the end of the pack at {pos + pck_size}, the file "
+                              f"says {len(data) - 12}")
+                      return found, ver, pck_size
+                  except (struct.error, UnicodeDecodeError, ValueError):
+                      pos += 4
+                      continue
+              return None
+          
+          
+          def main():
+              if len(sys.argv) != 3:
+                  die("usage: verify_windows_export.py <overdraw.exe> <overdraw.x86_64>")
+              exe_path, lin_path = sys.argv[1], sys.argv[2]
+          
+              data, machine, subsystem = pe(exe_path)
+              if machine != 0x8664:
+                  die(f"{exe_path}: PE machine {machine:#x}, want 0x8664 (x86-64)")
+              if subsystem != 2:
+                  die(f"{exe_path}: PE subsystem {subsystem}, want 2 (GUI) — the "
+                      "Godot release template is a GUI-subsystem executable")
+              if not exe_path.endswith(".exe"):
+                  die(f"{exe_path}: the preset's export_path must end in .exe")
+              _, cmachine, csubsystem = pe(exe_path[:-4] + ".console.exe")
+              if cmachine != 0x8664 or csubsystem != 3:
+                  die(f"console wrapper: machine {cmachine:#x}/subsystem {csubsystem}, "
+                      "want 0x8664/3 (console) — it is the file a terminal runs")
+          
+              win = pack(data)
+              lin = pack(open(lin_path, "rb").read())
+              if not win:
+                  die(f"{exe_path} carries no embedded resource pack (embed_pck failed?)")
+              if not lin:
+                  die(f"{lin_path} carries no embedded resource pack — nothing to compare")
+              if win[0] != lin[0]:
+                  only_w = sorted({e[0] for e in win[0] - lin[0]})
+                  only_l = sorted({e[0] for e in lin[0] - win[0]})
+                  die(f"the two builds do not carry the same game: {len(win[0])} vs "
+                      f"{len(lin[0])} entries; only-in-windows={only_w[:5]} "
+                      f"only-in-linux={only_l[:5]}")
+              print(f"windows export: overdraw.exe {len(data):,} bytes PE32+ x86-64 GUI, "
+                    f"pack v{win[1]} with {len(win[0])} files ({win[2]:,} bytes embedded) "
+                    f"— the same file table, sizes and MD5s as the Linux binary")
+              names = {e[0] for e in win[0]}
+              for name in ("project.binary", "scenes/main.tscn.remap",
+                           "scripts/cli/cli_runner.gdc", "scripts/cli/cli.gdc"):
+                  if name not in names:
+                      die(f"the embedded pack does not carry {name}")
+              print("windows export: project settings, main scene and the CLI scripts "
+                    "are all in the pack")
+          
+          
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 "$RUNNER_TEMP/verify_windows_export.py" "$WIN_OUT" "$OUT"
+          # The same side-by-side checksum contract as every other asset here: the
+          # sidecar is written against the bare filename, so a downloader who gets
+          # the pair in one directory can run sha256sum -c without editing it.
+          base="${WIN_OUT##*/}"
+          ( cd "${WIN_OUT%/*}" && sha256sum "$base" > "$base.sha256" \
+            && sha256sum "$base.console.exe" > "$base.console.exe.sha256" )
+          ( cd "${WIN_OUT%/*}" && sha256sum -c "$base.sha256" "$base.console.exe.sha256" )
+          cat "$WIN_OUT.sha256" "$WIN_OUT.console.exe.sha256"
+
+      # The one thing no Linux runner can promise: that the .exe starts.
+      #
+      # Measured, ubuntu-latest (2026-12-30 run of this workflow): `command -v wine`
+      # finds nothing — wine is not in the runner image. The step therefore does NOT
+      # install it. apt's wine64 is ~12 MB of package plus ~200 MB of libwine and
+      # fonts, and the first `wine` call then builds a prefix from scratch; both are
+      # unbounded on a shared runner and neither is needed to export, so the release
+      # job does not gamble its time on them. When a runner does have wine the real
+      # smoke runs, with the same three checks the Linux smoke uses.
+      #
+      # What the release therefore says about this asset: the export is reproducible
+      # and the payload is verified (step above), the runtime is unproven on Linux
+      # CI. docs/BUILD.md states it in the same words.
+      - name: Smoke test Windows build (wine, only when the runner has it)
+        run: |
+          set -uo pipefail
+          cd build
+          if command -v wine >/dev/null 2>&1; then
+            echo "wine found: $(wine --version 2>/dev/null || wine64 --version 2>/dev/null || echo '?')"
+            # WINEDEBUG=-all keeps the prefix's own chatter off the log, and
+            # WINEDLLOVERRIDES stops wine trying to fetch its gecko/mono installers
+            # for a game that needs neither. Fails the release if it misbehaves:
+            # once the runner can run the asset, there is no excuse for shipping it
+            # broken.
+            if ! timeout 240 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
+                 wine ./overdraw.exe --headless --quit-after 5 </dev/null > win.log 2>&1; then
+              echo "wine smoke: the exported binary did not boot — evidence:"
+              tail -40 win.log
+              exit 1
+            fi
+            timeout 240 env WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" \
+              wine ./overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
+              </dev/null > win-cli.log 2>&1 || { tail -40 win-cli.log; exit 1; }
+            grep -q "Round 1" win-cli.log || { tail -40 win-cli.log; exit 1; }
+            echo "wine smoke: the exported binary boots and its CLI plays"
+          else
+            echo "windows smoke: NOT RUN — this runner has no wine (command -v wine is" \
+              "empty), and the job does not install one for it; overdraw.exe ships as a" \
+              "structurally verified export whose runtime is unproven on Linux CI."
+          fi
+
+      # An experiment, not a gate: what does it actually cost to make the step above
+      # run the .exe? Runs only when a dispatch asks for it, so no tag release ever
+      # pays for it, and it cannot fail the job either way — it is here to print a
+      # number, and the number it prints is what docs/BUILD.md quotes.
+      #
+      # `wine64` from apt is the whole question: one package set, one prefix, one
+      # GUI-subsystem executable. Every phase is timed separately because the phases
+      # fail differently — apt is the network, wineboot is the disk, the run is the
+      # translator — and "it took too long" is only actionable if it says which.
+      - name: Measure the wine option (dispatch experiment only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.wine_experiment == 'yes'
+        run: |
+          set -uo pipefail
+          total=$SECONDS
+          echo "wine experiment: before — command -v wine -> $(command -v wine || echo '<absent>')"
+          # The price before paying it: what apt on THIS runner says it would fetch.
+          # docs/BUILD.md quotes this line rather than a number read off somebody's
+          # desktop, and it costs a second to get.
+          sudo apt-get update -qq >/tmp/wine-update.log 2>&1 || echo "wine experiment: apt-get update failed (continuing)"
+          apt-get install --no-install-recommends -s wine64 2>&1 \
+            | grep -E "^(Need to get|After this operation)" | sed 's/^/wine experiment: /' \
+            || echo "wine experiment: apt simulation printed no sizes"
+          t0=$SECONDS
+          if sudo apt-get install -y -qq --no-install-recommends wine64 >/tmp/wine-apt.log 2>&1; then
+            echo "wine experiment: apt-get install wine64 -> $((SECONDS - t0))s"
+          else
+            echo "wine experiment: apt install FAILED after $((SECONDS - t0))s"
+            tail -20 /tmp/wine-apt.log
+            echo "VERDICT experiment: wine could not be installed on ubuntu-latest in this run"
+            exit 0
+          fi
+          command -v wine; wine --version 2>&1 | head -1 || true
+          t0=$SECONDS
+          timeout 180 wineboot --init >/tmp/wine-prefix.log 2>&1 \
+            && echo "wine experiment: fresh prefix (wineboot --init) -> $((SECONDS - t0))s" \
+            || { echo "wine experiment: wineboot FAILED after $((SECONDS - t0))s"; tail -20 /tmp/wine-prefix.log; exit 0; }
+          t0=$SECONDS
+          # The GUI-subsystem exe, headless, five frames. WINEDEBUG=-all because the
+          # fixme/warn chatter is megabytes; WINEDLLOVERRIDES keeps wine from trying
+          # to fetch its gecko/mono installers, neither of which a card game loads.
+          if WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
+               wine ./build/overdraw.exe --headless --quit-after 5 </dev/null \
+               >/tmp/wine-run.log 2>&1; then
+            echo "wine experiment: overdraw.exe --headless --quit-after 5 exited 0 in $((SECONDS - t0))s"
+          else
+            echo "wine experiment: overdraw.exe did not exit 0 (exit $?) after $((SECONDS - t0))s"
+          fi
+          echo "wine experiment: engine banner line: $(grep -m1 -F 'Godot Engine v' /tmp/wine-run.log || echo '<none>')"
+          echo "wine experiment: log is $(wc -c < /tmp/wine-run.log) bytes; tail:"
+          tail -12 /tmp/wine-run.log
+          t0=$SECONDS
+          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
+            wine ./build/overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
+            </dev/null >/tmp/wine-cli.log 2>&1
+          echo "wine experiment: CLI run after $((SECONDS - t0))s; 'Round 1' hits: $(grep -c 'Round 1' /tmp/wine-cli.log || true)"
+          tail -6 /tmp/wine-cli.log
+          echo "VERDICT experiment: whole wine path took $((SECONDS - total))s wall"
 
       # Second preset, same engine and same import cache: the browser build. The
       # export writes a folder of static files whose names come from export_path
@@ -1780,6 +2173,18 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: overdraw-windows-x86_64
+          path: |
+            build/overdraw.exe
+            build/overdraw.exe.sha256
+            build/overdraw.console.exe
+            build/overdraw.console.exe.sha256
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload web artifact
         uses: actions/upload-artifact@v4
         with:
@@ -1792,6 +2197,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # The per-asset "what is this file and how do I run it" text, written once and
+      # used twice: as the release body when the release is created, and again as the
+      # footer of the changelog-derived body two steps later. It lives in a file
+      # rather than a shell variable so both steps read the same words.
+      #
+      # The Linux text advertises the CLI as a mode of the binary itself. It used to
+      # give `-s res://scripts/cli/cli.gd`, which worked until Godot 4.5: from 4.6 an
+      # exported binary ignores -s (see the Linux smoke step for the measured
+      # legend), and for a while the notes had to point at the --main-pack workaround
+      # instead. Neither any more -- 4.6 up the CLI is served by the main scene, so
+      # the shipped asset runs it with no engine.
+      - name: Write asset usage notes
+        run: |
+          cat > "$RUNNER_TEMP/asset-usage.md" <<MD
+          **Linux x86_64** — \`overdraw.x86_64\` (\`.sha256\`), one self-contained binary exported with the Godot ${GODOT_VERSION} release templates, game data embedded. Download, then \`chmod +x overdraw.x86_64 && ./overdraw.x86_64\` — or prove it runs with no display: \`./overdraw.x86_64 --headless --quit-after 5\`. The headless agent CLI is built into it: \`./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd autoall\`, or pipe command lines to \`./overdraw.x86_64 --headless ++ --cli\`. Same commands, same output as the in-repo \`./overdraw\` wrapper; the README has the command reference and docs/BUILD.md the details. This binary is booted and played by the job that built it.
+
+          **Windows x86_64** — \`overdraw.exe\` (\`.sha256\`) plus \`overdraw.console.exe\` (\`.sha256\`). Run **overdraw.console.exe** from a terminal: \`overdraw.exe\` is a GUI-subsystem executable, so it opens the game but prints nothing to the shell, and the CLI mode needs a console. Both are the same embedded game data. Unsigned — there is no code-signing certificate in this pipeline, so expect SmartScreen to ask. The export is produced and verified by this Linux job (structure and payload checked against the Linux binary, see docs/BUILD.md); it is **not executed** here, because ubuntu-latest has no wine. First-run results on real Windows are therefore not yet a claim this release makes.
+
+          **Browser (HTML5)** — \`$WEB_ZIP\` (\`.sha256\`). Unzip it into a folder and serve the folder: browsers refuse to run the wasm from \`file://\`, so \`cd\` in and run \`python3 -m http.server\`, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io) — it is exported without thread support, so no COOP/COEP headers are needed. The same bytes are also attached as \`overdraw-web.zip\`.
+
+          **Durable links** (always the newest release, version-free names): [overdraw.x86_64](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/overdraw.x86_64) · [overdraw.exe](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/overdraw.exe) · [overdraw-web.zip](https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/overdraw-web.zip), each with its \`.sha256\`. Playable in a browser without downloading anything: https://jonasheinickebio.github.io/overdraw/ (same build as the zip, deployed by this workflow from the tag).
+          MD
+
       # Tags only; a missing or pre-existing release must not fail the build,
       # the artifact above is already the deliverable for a workflow_dispatch.
       - name: Attach to GitHub Release
@@ -1800,35 +2228,111 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          # The Linux notes advertise the CLI as a mode of the binary itself. They
-          # used to give `-s res://scripts/cli/cli.gd`, which worked until Godot 4.5:
-          # from 4.6 an exported binary ignores -s (see the smoke step for the
-          # measured legend), and for a while the notes had to point at the
-          # --main-pack workaround instead. Neither any more -- 4.6 up the CLI is
-          # served by the main scene, so the shipped asset runs it with no engine.
-          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or prove it runs with no display: ./overdraw.x86_64 --headless --quit-after 5. Checksum: sha256sum -c overdraw.x86_64.sha256
-
-          The headless agent CLI is built into this binary: ./overdraw.x86_64 --headless ++ --cmd \"new 1 2 42\" --cmd autoall, or pipe command lines to ./overdraw.x86_64 --headless ++ --cli. Same commands and same output as the in-repo ./overdraw wrapper — see the README for the command reference and docs/BUILD.md for the details.
-
-          Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256
-
-          This same browser build is also attached as overdraw-web.zip (+ .sha256), the version-free name under which every release's web build is reachable at https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/overdraw-web.zip — same bytes as overdraw-web-$tag.zip, so either name works."
+          win_console="${WIN_OUT%.exe}.console.exe"
+          assets=("$OUT" "${OUT}.sha256" "$WIN_OUT" "${WIN_OUT}.sha256"
+                  "$win_console" "${win_console}.sha256"
+                  "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256"
+                  "dist/overdraw-web.zip" "dist/overdraw-web.zip.sha256")
           if gh release view "$tag" >/dev/null 2>&1; then
             # Release already exists (re-run of an older tag): top the assets up.
             # The durable web alias rides along with the tagged assets: same
             # bytes, different name, so the /releases/latest/download/ URL keeps
             # resolving even if a future release ever renames the tagged asset.
-            gh release upload "$tag" "$OUT" "${OUT}.sha256" \
-              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" \
-              "dist/overdraw-web.zip" "dist/overdraw-web.zip.sha256" --clobber \
+            gh release upload "$tag" "${assets[@]}" --clobber \
               || echo "::warning::could not attach assets to release $tag"
           else
-            gh release create "$tag" "$OUT" "${OUT}.sha256" \
-              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" \
-              "dist/overdraw-web.zip" "dist/overdraw-web.zip.sha256" \
-              --verify-tag --title "Overdraw $tag" --notes "$notes" \
+            # --notes-file here is the fallback body: the step after this one
+            # replaces it with the tag's own changelog section whenever that
+            # extraction has something to say.
+            gh release create "$tag" "${assets[@]}" \
+              --verify-tag --title "Overdraw $tag" --notes-file "$RUNNER_TEMP/asset-usage.md" \
               || echo "::warning::could not create release for $tag (tag missing?)"
           fi
+
+      # The release body used to be that constant usage text: every tag shipped the
+      # same words and nothing about what had changed in it. This fills the body from
+      # the changelog instead — the section for the tag being built, taken from the
+      # checked-out CHANGELOG.md, which on a tag push *is* the released file, since
+      # actions/checkout leaves the working tree at the tag ref.
+      #
+      # Deliberately never fatal on a tag push: the assets are already attached by
+      # now, and a release with the old prose beats a red pipeline over a heading
+      # that moved. A missing section prints a warning and leaves the body the create
+      # step wrote. On workflow_dispatch there is no release to edit, so the same
+      # extraction runs as a dry pass and its output is printed instead — that is what
+      # keeps the awk honest on a branch, where the changelog is read from main.
+      - name: Fill release notes from the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          case "$GITHUB_REF" in
+            refs/tags/v*) tag="$GITHUB_REF_NAME"; ver="${tag#v}"; live=yes ;;
+            *)
+              # No tag to read: take the newest released section, which is the first
+              # heading that is not [Unreleased]. The digits are matched, not the
+              # whole line, so the awk below gets exactly what a tag push would.
+              # (the leading digit is what skips [Unreleased])
+              ver="$(sed -n 's/^## \[\([0-9][^]]*\)\].*/\1/p' CHANGELOG.md | head -1)"
+              tag=""; live=no
+              echo "notes: no tag on this run ($GITHUB_REF), dry pass over section [$ver]"
+              ;;
+          esac
+          if [ -z "$ver" ]; then
+            if [ "$live" = yes ]; then
+              echo "::warning::release notes: no version heading found in CHANGELOG.md — keeping the default body"
+              exit 0
+            fi
+            echo "FAIL: notes: CHANGELOG.md has no released version section to extract"
+            exit 1
+          fi
+          # The section for this version: from its own `## [ver]` heading up to the
+          # next `## [` heading, or up to the `[ver]: url` reference definitions the
+          # file closes with (which is where the oldest section ends), with trailing
+          # blank lines dropped so the release body never ends in whitespace. Exact
+          # prefix match rather than a regex, so a dot in a version is a dot and not
+          # "any character".
+          block="$RUNNER_TEMP/changelog-block.md"
+          if ! awk -v want="$ver" '
+              BEGIN { head = "## [" want "]"; n = 0; got = 0 }
+              !got { if (substr($0, 1, length(head)) == head) { got = 1; line[++n] = $0 } next }
+              /^## \[/ || /^\[[^]]*\]: / { done = 1; next }
+              !done { line[++n] = $0 }
+              END {
+                while (n > 0 && line[n] ~ /^[ \t]*$/) n--
+                for (i = 1; i <= n; i++) print line[i]
+                exit(n > 0 ? 0 : 1)
+              }' CHANGELOG.md > "$block"; then
+            if [ "$live" = yes ]; then
+              echo "::warning::release notes: CHANGELOG.md has no '## [$ver]' section — keeping the default body"
+              exit 0
+            fi
+            echo "FAIL: notes: no '## [$ver]' section in CHANGELOG.md"
+            exit 1
+          fi
+          header="$RUNNER_TEMP/release-notes.md"
+          {
+            printf 'Download: **Linux** `overdraw.x86_64` · **Windows** `overdraw.exe` (run `overdraw.console.exe` for CLI output) · **browser** `overdraw-web.zip`, each with a `.sha256` sidecar. Newest release, version-free: https://github.com/%s/releases/latest/download/overdraw.x86_64 · /overdraw.exe · /overdraw-web.zip — how to run each one is in docs/BUILD.md.\n\n' \
+              "$GITHUB_REPOSITORY"
+            printf 'These notes are the `## [%s]` section of CHANGELOG.md at this tag, unedited.\n\n' "$ver"
+            cat "$block"
+            printf '\n\n---\n\n'
+            cat "$RUNNER_TEMP/asset-usage.md"
+          } > "$header"
+          printf 'notes: %s bytes from CHANGELOG.md section [%s] (%s lines)\n' \
+            "$(wc -c < "$header" | tr -d ' ')" "$ver" "$(wc -l < "$header" | tr -d ' ')"
+          head -6 "$header"
+          if [ "$live" != yes ]; then
+            echo "notes: dry pass only — this run has no release to edit"
+            exit 0
+          fi
+          # Never let the prose break a shipped release: a failed edit here leaves the
+          # create step's body in place, which is still accurate, just not specific.
+          if ! gh release edit "$tag" --notes-file "$header"; then
+            echo "::warning::release notes: gh release edit failed for $tag — keeping the default body"
+            exit 0
+          fi
+          echo "notes: release $tag body set from the changelog"
 
   # Publishes the browser build to GitHub Pages so the game is playable from a
   # link. A separate job, for two reasons: actions/deploy-pages needs a token
@@ -1934,6 +2438,15 @@ jobs:
           # The exact names docs/BUILD.md advertises. An existing release must
           # serve all four; a missing or renamed one is the failure this gate
           # exists to catch, so no retry past 404s and no optional entries.
+          #
+          # overdraw.exe and overdraw.console.exe are deliberately NOT in this list
+          # yet, even though the export job now ships them under those same
+          # version-free names: this job reads the release that is LIVE, and the live
+          # release predates the Windows leg, so adding the names here would turn
+          # every push to main red until the next tag is cut. They join the list in
+          # the release after the one that first carries them, which is the moment a
+          # missing overdraw.exe stops being "not shipped yet" and starts being a
+          # broken documented URL.
           for f in overdraw.x86_64 overdraw.x86_64.sha256 overdraw-web.zip overdraw-web.zip.sha256; do
             curl -fSL --retry 3 --retry-connrefused -o "$f" "$base/$f"
             printf '%-28s %10d bytes\n' "$f" "$(stat -c %s "$f")"

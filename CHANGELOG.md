@@ -15,6 +15,43 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
 
+### Added
+
+- The release ships a Windows build. `.github/workflows/release.yml` now exports a
+  third preset — `Windows Desktop`, x86_64, `embed_pck=true` — and attaches
+  `overdraw.exe` plus `overdraw.console.exe`, each with its `.sha256`, next to the
+  Linux pair and the web zip. The leg costs no extra download: the
+  `export_templates.tpz` the job already fetches whole (1,351,038,273 bytes on 4.8)
+  has carried the Windows templates all along, and only two of its twelve
+  `windows_*` members are extracted. `overdraw.console.exe` is not decoration —
+  the Godot Windows release template is a GUI-subsystem executable, so
+  `overdraw.exe` prints nothing to a terminal and the CLI mode the native builds are
+  also known for needs the console stub. A new `Verify Windows export` step proves
+  the shipped bytes on the host that cannot run them: the PE header (machine,
+  subsystem), the embedded pack's trailer, every entry re-hashed against the md5 its
+  directory records, and the whole file table compared against the Linux binary this
+  same job just booted and played — 34 entries, identical sizes and md5s, so the
+  game inside the `.exe` is provably the game the Linux smoke ran. What is still not
+  proven is that it starts: ubuntu-latest has no wine (measured in the job log), and
+  the job does not install one for a tag release, so `docs/BUILD.md` says which half
+  of the Windows claim rests on measurement and which on a first run nobody has
+  reported yet. A dispatch-only `wine_experiment` input exists to re-measure what
+  that install would cost. (#76)
+
+### Changed
+
+- Release notes are now the changelog. The GitHub Release body used to be a constant
+  written in the workflow: every tag shipped the same "how to run the assets" text
+  and nothing about what had changed. A new `Fill release notes from the changelog`
+  step takes the tag's own `## [X.Y.Z]` section out of `CHANGELOG.md` (which on a tag
+  push is the released file — the checkout is the tag ref), fronts it with the
+  durable download URLs, and sets it with `gh release edit --notes-file`, keeping the
+  usage text as the footer it was before. It never fails a release: a section that
+  cannot be found prints a warning and leaves the create-time body standing. On
+  `workflow_dispatch`, where there is no release to edit, the same extraction runs as
+  a dry pass and must succeed — that is the gate that keeps the awk honest on a
+  branch. (#76)
+
 ### Documentation
 
 - Re-captured all five README screenshots from the current build, so the set shares one
