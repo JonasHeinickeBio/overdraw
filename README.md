@@ -120,6 +120,23 @@ agent CLI: it takes commands with no Godot install (see
 [CLI (headless)](#cli-headless)). [docs/BUILD.md](docs/BUILD.md)
 covers how both are made, how to verify them, and what is not wired up yet.
 
+### On a phone
+
+The browser build — [Pages](https://jonasheinickebio.github.io/overdraw/) and the
+`overdraw-web-<tag>.zip` on Releases — is set up for touch: the viewport is
+locked to the device (no pinch or double-tap zoom), the page cannot be scrolled,
+pulled or rubber-banded, and the canvas is sized to the window.
+
+The table is designed at 1280×720 and the game keeps that aspect rather than
+stretching it, so a phone held upright gets the whole menu in a short band across
+the middle of the screen (measured at 390×844: the canvas is 390×844, the game
+draws 390×219 inside it). **Rotate to landscape** and it fills the screen
+instead — at 844×390 the table is 693×390.
+
+Those rules are added to the exported `index.html` by the release workflow's
+"Patch web shell for phones" step, so a build you export yourself with the
+commands in [docs/BUILD.md](docs/BUILD.md) is Godot's stock shell without them.
+
 ### CLI (headless)
 
 Two front ends run the same command set: `./overdraw` in a checkout (needs a Godot
@@ -349,7 +366,7 @@ binary shows the game or the CLI.
 overdraw/
 ├── overdraw                # bash wrapper: launches the headless CLI
 ├── project.godot           # Godot 4.8 project (main scene: scenes/main.tscn)
-├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke
+├── tools/check.sh          # quality gate: import + parse check + GUT + GUI smoke + citations
 ├── addons/gut/             # GUT 9.7.1, vendored
 ├── scenes/main.tscn        # one Control node; the UI is built in code
 ├── docs/RULES.md           # full rulebook, cited to the engine

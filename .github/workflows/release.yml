@@ -240,6 +240,174 @@ jobs:
           godot --headless --path . --export-release "$WEB_PRESET" "$WEB_OUT"
           ls -l "$WEB_DIR"
 
+      # The phone fix, applied to the exported page rather than to a committed
+      # shell. Godot's 4.8 web shell (web_nothreads_release.zip -> godot.html,
+      # which is what the export writes as index.html) already zeroes margins,
+      # hides body overflow, sets `touch-action: none` on body and sizes the
+      # canvas to the window (`html/canvas_resize_policy=2`, and the mobile probe
+      # measures `canvas rect == 390x844 == innerWidth x innerHeight`), so the
+      # canvas fit needs nothing here. What it lacks is the rest of the touch
+      # contract: `maximum-scale`/`viewport-fit` in the meta, `overscroll-behavior`
+      # anywhere at all, and `touch-action` on the canvas, which is the element a
+      # tap hits and is not an inherited property. Committing a full custom shell
+      # (`html/custom_html_shell`) would carry those same rules past every engine
+      # bump without a word said, so the rules live here instead, with the
+      # pipeline step that explains them.
+      #
+      # It runs on the export output, before packaging, so the Release asset, the
+      # smoke gates and the Pages site all get the same bytes. The script is a
+      # no-op on an already-patched page and exits non-zero when an anchor string
+      # has moved, so a shell that changed format fails the build here rather
+      # than shipping a page that only looks fine on a desktop.
+      - name: Patch web shell for phones
+        run: |
+          cat > "$RUNNER_TEMP/patch_web_shell.py" <<'PY'
+          #!/usr/bin/env python3
+          """Post-export patch: make the Godot 4.8 web shell mobile-usable.
+
+          Usage: patch_web_shell.py <path/to/index.html>
+          """
+          import re
+          import sys
+          from html.parser import HTMLParser
+
+          MARKER = "overdraw-mobile"
+          VIEWPORT_CONTENT = ("width=device-width, initial-scale=1, maximum-scale=1, "
+                              "user-scalable=no, viewport-fit=cover")
+          VIEWPORT = f'<meta name="viewport" content="{VIEWPORT_CONTENT}">'
+          VIEWPORT_RE = re.compile(r'<meta name="viewport"[^>]*>')
+
+
+          class Shell(HTMLParser):
+              """Reads the patched page back the way a browser would, so a malformed
+              injection (an unquoted attribute is the one that matters here) is caught
+              by the parse result and not just by the text being present."""
+
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.viewports = []
+                  self.styles = 0
+
+              def handle_starttag(self, tag, attrs):
+                  if tag == "meta" and dict(attrs).get("name") == "viewport":
+                      self.viewports.append(dict(attrs).get("content"))
+                  elif tag == "style":
+                      self.styles += 1
+
+          # The rules the 4.8 shell does not have. Each block says what it is for:
+          # the meta opt-outs are honoured by Chrome and ignored by iOS Safari, so
+          # the equivalent has to be asked of CSS as well.
+          CSS = """/* {marker}: pinned for touch phones. The rules above already zero
+          \t\tmargin/padding, hide body overflow and set body touch-action, and the
+          \t\tpreset's canvas_resize_policy=2 makes the canvas exactly
+          \t\tinnerWidth x innerHeight, so the fit needs nothing here. These are the
+          \t\tparts the shell does not cover. */
+          html, body {{
+          \t/* no pinch or double-tap zoom, no pull-to-refresh and no rubber-banding
+          \t   on the engines that ignore the viewport meta's user-scalable=no */
+          \ttouch-action: none;
+          \toverflow: hidden;
+          \toverscroll-behavior: none;
+          }}
+
+          body {{
+          \t/* a page that cannot be scrolled cannot be dragged off-screen by a swipe
+          \t   during play; it still fills the viewport because its only child is the
+          \t   canvas, which the engine sizes to the window */
+          \tposition: fixed;
+          \tinset: 0;
+          }}
+
+          #canvas {{
+          \t/* neither property inherits, and this is the element a tap lands on */
+          \ttouch-action: none;
+          \t-webkit-touch-callout: none;
+          }}
+
+          html, body, #canvas {{
+          \t/* stops a double tap selecting the canvas's fallback text */
+          \t-webkit-user-select: none;
+          \tuser-select: none;
+          }}
+          """.format(marker=MARKER)
+
+
+          def fail(what):
+              sys.exit(f"FAIL: web shell patch: {what}")
+
+
+          def main(path):
+              try:
+                  src = open(path, encoding="utf-8").read()
+              except OSError as err:
+                  fail(f"cannot read {path}: {err}")
+
+              if MARKER in src:
+                  print(f"patch: {path} already carries the {MARKER} rules, nothing to do")
+                  return 0
+
+              if VIEWPORT_RE.search(src) is None:
+                  fail('no <meta name="viewport"> in the exported shell — Godot changed '
+                       "its template, re-read it before patching")
+              if src.count("</style>") != 1:
+                  fail(f"expected exactly one </style> to extend, found "
+                       f"{src.count('</style>')} — Godot changed its template")
+
+              patched = VIEWPORT_RE.sub(VIEWPORT, src, count=1)
+              patched = patched.replace("</style>", CSS + "\t\t</style>", 1)
+
+              # Still the same page afterwards: the config line the byte-level smoke
+              # greps for must survive, and the lock has to be present in both places
+              # it lives (the meta covers Chrome, the CSS the engines that ignore it).
+              if "GODOT_THREADS_ENABLED = false" not in patched:
+                  fail("patching dropped the engine config line")
+              if VIEWPORT not in patched:
+                  fail(f"viewport meta did not land verbatim: {VIEWPORT}")
+              for needle in ("viewport-fit=cover", "maximum-scale=1",
+                             "overscroll-behavior: none", "position: fixed"):
+                  if needle not in patched:
+                      fail(f"patch did not land: {needle!r} missing")
+              if patched.count('<meta name="viewport"') != 1:
+                  fail("page does not have exactly one viewport meta")
+              if len(patched) <= len(src):
+                  fail("patch made the file no larger")
+
+              shell = Shell()
+              shell.feed(patched)
+              shell.close()
+              if shell.viewports != [VIEWPORT_CONTENT]:
+                  fail(f"a browser parses the viewport as {shell.viewports!r}, not "
+                       f"{VIEWPORT_CONTENT!r} — the meta is malformed")
+              if shell.styles != 1:
+                  fail(f"a browser sees {shell.styles} style elements, expected 1 — the "
+                       "injection broke the shell's own block")
+
+              open(path, "w", encoding="utf-8").write(patched)
+              print(f"patched {path}: {len(src)} -> {len(patched)} bytes "
+                    "(viewport meta locked, root scroller pinned)")
+              return 0
+
+
+          if __name__ == "__main__":
+              if len(sys.argv) != 2:
+                  fail("usage: patch_web_shell.py <index.html>")
+              sys.exit(main(sys.argv[1]))
+          PY
+          # Idempotence is part of the contract: a re-run must not double-inject.
+          python3 "$RUNNER_TEMP/patch_web_shell.py" "$WEB_OUT"
+          python3 "$RUNNER_TEMP/patch_web_shell.py" "$WEB_OUT"
+          # The gate reads the page back rather than trusting the script's word.
+          grep -q 'viewport-fit=cover' "$WEB_OUT"
+          grep -q 'overscroll-behavior: none' "$WEB_OUT"
+          test "$(grep -c '<meta name="viewport"' "$WEB_OUT")" -eq 1
+          test "$(grep -c 'overdraw-mobile' "$WEB_OUT")" -eq 1 \
+            || { echo "FAIL: $WEB_OUT is patched twice (or not at all)"; exit 1; }
+          # Nothing about the layout contract the smokes rely on may move: the
+          # four-file folder and the thread-free marker the step below asserts.
+          grep -q 'GODOT_THREADS_ENABLED = false' "$WEB_OUT"
+          ls -l "$WEB_DIR"
+          echo "shell patch: viewport locked to the device, page pinned, touch-action on the canvas"
+
       # One zip, entries at the archive root: `unzip -d anywhere && open
       # index.html`, and it is what itch.io/GitHub Pages want (they reject a
       # nested folder or need an index.html at the top level).
