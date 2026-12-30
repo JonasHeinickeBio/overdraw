@@ -15,6 +15,19 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
 
+### Fixed
+
+- During a hotseat pass-and-play hand-off, the event-log panel and the one-line
+  status no longer leak a hidden seat's hand: the panel re-paints every line from
+  the engine's own text each frame, so a hidden player's draw renders as `a card`
+  and the numbers that would name their hand are degraded while public running
+  totals, bot lines and revealed seats stay verbatim, and the status line is
+  cleared. Matching card faces is structural, never a digit swap, so an unrelated
+  multi-digit number on the same line survives. The HIT and STAY handlers now also
+  return early while the gate is up, so a scripted press cannot draw, log or bank
+  for the next seat. Redaction is render-only — `state.log` is never mutated, so
+  the headless CLI transcript is byte-for-byte unchanged. (#68)
+
 ### Documentation
 
 - The release workflow's two phone-gate comments and one touch-gate failure string

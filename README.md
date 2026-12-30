@@ -107,7 +107,9 @@ Pick the number of seats (2–8), how many of them are humans sharing this devic
 to play" opens the rules as a card on the menu, and **Close** puts the menu back.
 Local hotseat (pass-and-play) for 2-4 players: the table shows only the hand of
 the player whose turn it is and asks for a READY press every time the device
-changes hands. Optional UI sound cues (a menu **Sound** switch, off by default)
+changes hands; while that hand-off is up, the event log and status line hide the
+previous player's card faces too, so the next player cannot read a hand off the
+record. Optional UI sound cues (a menu **Sound** switch, off by default)
 are synthesised at load, so the game ships no audio files.
 
 ### Prebuilt builds
