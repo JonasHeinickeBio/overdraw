@@ -29,7 +29,8 @@
 #                   the code there says, and a change that only moves lines
 #                   breaks it without failing any test above. Stdlib-only Python
 #                   (the one script in this repo, no package, no venv) and no
-#                   engine needed, so it runs last and costs under a second.
+#                   engine needed, so it runs last and costs under a second, and
+#                   verbose, so the log shows each layer's coverage.
 #
 # Stages 3 to 6 gate on the run's output and not only on its exit code,
 # because Godot exits 0 even when a script blew up at runtime (proved below) —
@@ -390,14 +391,20 @@ fi
 # Output as well as exit code, same discipline as stages 3-5: a checker that
 # found nothing to say about any citation would exit 0 just as happily as one
 # that checked them all, so the PASS line has to be there to prove the work.
-cite_out="$("$PY" "$ROOT/tools/citecheck.py" 2>&1)" && cite_rc=0 || cite_rc=$?
+#
+# -v so that output includes which layers actually ran.  The drift layer needs git
+# history and reports itself off when the checkout has none, which is a halved gate
+# that would otherwise print the same PASS line as the full one; the coverage line
+# is what .github/workflows/ci.yml asserts on.
+cite_out="$("$PY" "$ROOT/tools/citecheck.py" -v 2>&1)" && cite_rc=0 || cite_rc=$?
 printf '%s\n' "$cite_out"
 if [ "$cite_rc" -ne 0 ] || ! printf '%s' "$cite_out" | grep -q '^PASS: '; then
 	echo "FAIL: docs/RULES.md citations are not current (citecheck exited $cite_rc)"
 	echo "      Re-derive the cites listed above against the code they name, in the"
 	echo "      same PR that moved it (see AGENTS.md, Common Pitfalls). If a rule has"
 	echo "      genuinely stopped being implemented, the rulebook text is what needs"
-	echo "      the fix. tools/citecheck.py -v shows how each cite was checked."
+	echo "      the fix. The note lines above are citecheck's own account of how each"
+	echo "      cite was checked (this stage runs it with -v)."
 	exit 1
 fi
 
