@@ -13,12 +13,25 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.0` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
+
+## [0.2.1] - 2026-12-30
+
+Tag `v0.2.1`; PRs #40, #42 and #44–#49. Shipped as
+`overdraw.x86_64` and `overdraw-web-v0.2.1.zip`, each with a `.sha256`, exported
+with the **Godot 4.8** release templates.
+
+The headline of this release is the shipped binary becoming an agent target in
+its own right: `./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd autoall`
+drives the rules engine from inside the export, which Godot 4.6+ made impossible
+with the `-s/--script` route. Everything else here is guardrails — the README
+CLI reference, the suite runtime, and the release notes themselves are now
+machine-checked against the code.
 
 ### Added
 
 - Machine-readable guard that fails `tools/check.sh` when the README CLI
-  reference drifts from `cli.gd` (`tests/test_readme_commands.gd`). (#44)
+  reference drifts from the CLI command table (`tests/test_readme_commands.gd`). (#44)
 - Wall-clock runtime budget on the GUT stage of `tools/check.sh`, overridable
   via `GUT_BUDGET_SECS` (default 45 s), so slow-but-green creep is a red gate. (#45)
 - Native exported-CLI mode: the release binary runs the headless agent CLI
@@ -28,7 +41,7 @@ Changes merged to `main` after the `v0.2.0` tag, not yet in a release.
   `scripts/cli/cli.gd` into `CliSession` (`scripts/cli/cli_session.gd`), which
   returns its text instead of printing it, so both front ends print the same
   transcript and it is now testable in-process (`tests/test_cli_session.gd`,
-  `tests/test_cli_runner.gd`). Closes #43.
+  `tests/test_cli_runner.gd`). Closes #43. (#49)
 
 ### Continuous integration
 
@@ -38,12 +51,16 @@ Changes merged to `main` after the `v0.2.0` tag, not yet in a release.
 ### Documentation
 
 - `AGENTS.md`: commit the generated `.uid` sidecar with any new `.gd`, the
-  exported-binary `--script` pitfall, and refreshed live suite counts. (#40)
+  exported-binary `--script` pitfall, and refreshed live suite counts; the
+  `tools/check.sh` engine note in the pre-commit header moved 4.3+ → 4.8. (#40)
 - Corrected the documented suite counts to the live 156 tests / 4917 asserts /
   13 scripts. (#46)
 - `AGENTS.md` no longer hard-codes test/assert/smoke counts at all; it points at
   the live sources (`tools/check.sh` stages 3 and 5), because each committed count
   was already stale on arrival. (#47, superseding the count bumps of #46)
+- `CHANGELOG.md` itself: this file, reconstructed from the merge commits on `main`,
+  the release tags and the published release bodies and asset lists rather than
+  from memory. (#48)
 
 ## [0.2.0] - 2026-12-30
 
@@ -209,7 +226,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.1
 [0.2.0]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.0
 [0.1.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.2
 [0.1.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.1
