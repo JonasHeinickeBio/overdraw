@@ -3,13 +3,13 @@ extends RefCounted
 ## Machine-readable snapshot of a GameState, for driving the game headlessly.
 ##
 ## The CLI prints human prose by default; `json on` makes it also print one
-## JSON object per command (see cli.gd).  This class owns the shape of that
-## object so the contract is pure data with no side effects — it reads state and
-## returns a Dictionary of JSON-safe values (dict/array/string/int/float/bool,
-## never an Object), and it never mutates the game.
+## JSON object per command (see cli_session.gd).  This class owns that shape so
+## the contract is pure data with no side effects — it reads state and returns
+## a Dictionary of JSON-safe values (dict/array/string/int/float/bool, never an
+## Object), and it never mutates the game.
 ##
-## Keeping this separate from cli.gd (an `extends SceneTree` script) means the
-## output contract is testable on its own, without a running session.
+## Keeping this separate from the command engine that calls it (cli_session.gd)
+## means the output contract is testable on its own, without a running session.
 
 
 static func snapshot(state: GameState) -> Dictionary:
