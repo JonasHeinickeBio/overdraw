@@ -254,10 +254,13 @@ Rules of thumb:
 - While iterating, run one script or one substring of names:
   `godot --headless --path . -s res://addons/gut/gut_cmdln.gd
   -gtest=res://tests/test_game_state.gd -gexit` (or `-gdir=res://tests/sub
-  -ginclude_subdirs`, or `-gselect=scoring`). Add `-gh` to any GUT invocation to
-  print the full option list; unknown `-g…` flags abort with
+  -ginclude_subdirs`). `-gselect=scoring` is not one of those forms: it filters
+  script names inside the directories it was already given, so it needs `-gdir`
+  with it, and alone it collects nothing and aborts. Add `-gh` to any GUT
+  invocation to print the full option list; unknown `-g…` flags abort with
   `Unknown arguments:` and exit 1. GUT also reads `res://.gutconfig.json` when it
-  exists (pass `-gconfig=` to ignore it).
+  exists (pass `-gconfig=` to ignore it); a command-line `-gdir` replaces its
+  `dirs` rather than adding to them, so the pin wins over any config file.
 
 ## Code Style
 
