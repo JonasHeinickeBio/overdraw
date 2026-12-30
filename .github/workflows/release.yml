@@ -365,6 +365,66 @@ jobs:
           godot --headless --path . --export-release "$WIN_PRESET" "$WIN_OUT"
           ls -l build
 
+      # An experiment, not a gate: what does it actually cost to make the step below
+      # run the .exe? Runs only when a dispatch asks for it, so no tag release ever
+      # pays for it, and it cannot fail the job either way — it is here to print a
+      # number, and the number it prints is what docs/BUILD.md quotes. It sits before
+      # the verifier on purpose: a dispatch that wants a measurement should get one
+      # even on a run where a later gate goes red.
+      #
+      # `wine64` from apt is the whole question: one package set, one prefix, one
+      # GUI-subsystem executable. Every phase is timed separately because the phases
+      # fail differently — apt is the network, wineboot is the disk, the run is the
+      # translator — and "it took too long" is only actionable if it says which.
+      - name: Measure the wine option (dispatch experiment only)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.wine_experiment == 'yes'
+        run: |
+          set -uo pipefail
+          total=$SECONDS
+          echo "wine experiment: before — command -v wine -> $(command -v wine || echo '<absent>')"
+          # The price before paying it: what apt on THIS runner says it would fetch.
+          # docs/BUILD.md quotes this line rather than a number read off somebody's
+          # desktop, and it costs a second to get.
+          sudo apt-get update -qq >/tmp/wine-update.log 2>&1 || echo "wine experiment: apt-get update failed (continuing)"
+          apt-get install --no-install-recommends -s wine64 2>&1 \
+            | grep -E "^(Need to get|After this operation)" | sed 's/^/wine experiment: /' \
+            || echo "wine experiment: apt simulation printed no sizes"
+          t0=$SECONDS
+          if sudo apt-get install -y -qq --no-install-recommends wine64 >/tmp/wine-apt.log 2>&1; then
+            echo "wine experiment: apt-get install wine64 -> $((SECONDS - t0))s"
+          else
+            echo "wine experiment: apt install FAILED after $((SECONDS - t0))s"
+            tail -20 /tmp/wine-apt.log
+            echo "VERDICT experiment: wine could not be installed on ubuntu-latest in this run"
+            exit 0
+          fi
+          command -v wine; wine --version 2>&1 | head -1 || true
+          t0=$SECONDS
+          timeout 180 wineboot --init >/tmp/wine-prefix.log 2>&1 \
+            && echo "wine experiment: fresh prefix (wineboot --init) -> $((SECONDS - t0))s" \
+            || { echo "wine experiment: wineboot FAILED after $((SECONDS - t0))s"; tail -20 /tmp/wine-prefix.log; exit 0; }
+          t0=$SECONDS
+          # The GUI-subsystem exe, headless, five frames. WINEDEBUG=-all because the
+          # fixme/warn chatter is megabytes; WINEDLLOVERRIDES keeps wine from trying
+          # to fetch its gecko/mono installers, neither of which a card game loads.
+          if WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
+               wine ./build/overdraw.exe --headless --quit-after 5 </dev/null \
+               >/tmp/wine-run.log 2>&1; then
+            echo "wine experiment: overdraw.exe --headless --quit-after 5 exited 0 in $((SECONDS - t0))s"
+          else
+            echo "wine experiment: overdraw.exe did not exit 0 (exit $?) after $((SECONDS - t0))s"
+          fi
+          echo "wine experiment: engine banner line: $(grep -m1 -F 'Godot Engine v' /tmp/wine-run.log || echo '<none>')"
+          echo "wine experiment: log is $(wc -c < /tmp/wine-run.log) bytes; tail:"
+          tail -12 /tmp/wine-run.log
+          t0=$SECONDS
+          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
+            wine ./build/overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
+            </dev/null >/tmp/wine-cli.log 2>&1
+          echo "wine experiment: CLI run after $((SECONDS - t0))s; 'Round 1' hits: $(grep -c 'Round 1' /tmp/wine-cli.log || true)"
+          tail -6 /tmp/wine-cli.log
+          echo "VERDICT experiment: whole wine path took $((SECONDS - total))s wall"
+
       # What can be proven about a Windows binary on a Linux runner without running
       # it, and what cannot. Proven here, against the bytes as they ship: each file
       # is a PE32+ x86-64 executable with the subsystem it is supposed to have; the
@@ -550,10 +610,15 @@ jobs:
           # sidecar is written against the bare filename, so a downloader who gets
           # the pair in one directory can run sha256sum -c without editing it.
           base="${WIN_OUT##*/}"
+          # Godot derives the console wrapper by inserting `.console` before the
+          # extension, so overdraw.exe's stub is overdraw.console.exe — not
+          # overdraw.exe.console.exe, which is the name this step guessed at first
+          # and what made the release job red on the sidecar line.
+          stub="${base%.exe}.console.exe"
           ( cd "${WIN_OUT%/*}" && sha256sum "$base" > "$base.sha256" \
-            && sha256sum "$base.console.exe" > "$base.console.exe.sha256" )
-          ( cd "${WIN_OUT%/*}" && sha256sum -c "$base.sha256" "$base.console.exe.sha256" )
-          cat "$WIN_OUT.sha256" "$WIN_OUT.console.exe.sha256"
+            && sha256sum "$stub" > "$stub.sha256" )
+          ( cd "${WIN_OUT%/*}" && sha256sum -c "$base.sha256" "$stub.sha256" )
+          cat "$WIN_OUT.sha256" "${WIN_OUT%/*}/$stub.sha256"
 
       # The one thing no Linux runner can promise: that the .exe starts.
       #
@@ -595,64 +660,6 @@ jobs:
               "empty), and the job does not install one for it; overdraw.exe ships as a" \
               "structurally verified export whose runtime is unproven on Linux CI."
           fi
-
-      # An experiment, not a gate: what does it actually cost to make the step above
-      # run the .exe? Runs only when a dispatch asks for it, so no tag release ever
-      # pays for it, and it cannot fail the job either way — it is here to print a
-      # number, and the number it prints is what docs/BUILD.md quotes.
-      #
-      # `wine64` from apt is the whole question: one package set, one prefix, one
-      # GUI-subsystem executable. Every phase is timed separately because the phases
-      # fail differently — apt is the network, wineboot is the disk, the run is the
-      # translator — and "it took too long" is only actionable if it says which.
-      - name: Measure the wine option (dispatch experiment only)
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.wine_experiment == 'yes'
-        run: |
-          set -uo pipefail
-          total=$SECONDS
-          echo "wine experiment: before — command -v wine -> $(command -v wine || echo '<absent>')"
-          # The price before paying it: what apt on THIS runner says it would fetch.
-          # docs/BUILD.md quotes this line rather than a number read off somebody's
-          # desktop, and it costs a second to get.
-          sudo apt-get update -qq >/tmp/wine-update.log 2>&1 || echo "wine experiment: apt-get update failed (continuing)"
-          apt-get install --no-install-recommends -s wine64 2>&1 \
-            | grep -E "^(Need to get|After this operation)" | sed 's/^/wine experiment: /' \
-            || echo "wine experiment: apt simulation printed no sizes"
-          t0=$SECONDS
-          if sudo apt-get install -y -qq --no-install-recommends wine64 >/tmp/wine-apt.log 2>&1; then
-            echo "wine experiment: apt-get install wine64 -> $((SECONDS - t0))s"
-          else
-            echo "wine experiment: apt install FAILED after $((SECONDS - t0))s"
-            tail -20 /tmp/wine-apt.log
-            echo "VERDICT experiment: wine could not be installed on ubuntu-latest in this run"
-            exit 0
-          fi
-          command -v wine; wine --version 2>&1 | head -1 || true
-          t0=$SECONDS
-          timeout 180 wineboot --init >/tmp/wine-prefix.log 2>&1 \
-            && echo "wine experiment: fresh prefix (wineboot --init) -> $((SECONDS - t0))s" \
-            || { echo "wine experiment: wineboot FAILED after $((SECONDS - t0))s"; tail -20 /tmp/wine-prefix.log; exit 0; }
-          t0=$SECONDS
-          # The GUI-subsystem exe, headless, five frames. WINEDEBUG=-all because the
-          # fixme/warn chatter is megabytes; WINEDLLOVERRIDES keeps wine from trying
-          # to fetch its gecko/mono installers, neither of which a card game loads.
-          if WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
-               wine ./build/overdraw.exe --headless --quit-after 5 </dev/null \
-               >/tmp/wine-run.log 2>&1; then
-            echo "wine experiment: overdraw.exe --headless --quit-after 5 exited 0 in $((SECONDS - t0))s"
-          else
-            echo "wine experiment: overdraw.exe did not exit 0 (exit $?) after $((SECONDS - t0))s"
-          fi
-          echo "wine experiment: engine banner line: $(grep -m1 -F 'Godot Engine v' /tmp/wine-run.log || echo '<none>')"
-          echo "wine experiment: log is $(wc -c < /tmp/wine-run.log) bytes; tail:"
-          tail -12 /tmp/wine-run.log
-          t0=$SECONDS
-          WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=,mshtml=" timeout 240 \
-            wine ./build/overdraw.exe --headless ++ --cmd "new 1 2 42" --cmd status \
-            </dev/null >/tmp/wine-cli.log 2>&1
-          echo "wine experiment: CLI run after $((SECONDS - t0))s; 'Round 1' hits: $(grep -c 'Round 1' /tmp/wine-cli.log || true)"
-          tail -6 /tmp/wine-cli.log
-          echo "VERDICT experiment: whole wine path took $((SECONDS - total))s wall"
 
       # Second preset, same engine and same import cache: the browser build. The
       # export writes a folder of static files whose names come from export_path
