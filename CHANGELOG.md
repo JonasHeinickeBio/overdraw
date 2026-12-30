@@ -28,6 +28,30 @@ Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
   for the next seat. Redaction is render-only — `state.log` is never mutated, so
   the headless CLI transcript is byte-for-byte unchanged. (#68)
 
+### Continuous integration
+
+- The durable web URL `docs/BUILD.md` advertises is now real. The release
+  workflow had only ever published the web build under its tag-carrying name,
+  so `overdraw-web.zip` 404ed from `/releases/latest/download/` while the Linux
+  pair (always named `overdraw.x86_64`) worked; the published `v0.2.2` release
+  was backfilled with the alias — the tagged zip's bytes, checksum verified
+  against the release's own `.sha256` companion first — so all four durable
+  names answer and both `sha256sum -c` pairs pass from that change onward, not
+  from the next tag. Forward, the export job builds the alias by `cp` of the
+  tagged zip (never a second `zip` run, so the two names cannot drift) with its
+  own bare-filename sidecar, the web smoke `cmp`s alias against tagged, and the
+  Release step attaches both. A new `verify-latest-downloads` job patrols the
+  live release: the four names must download under `curl -fL` — a 302 is not an
+  answer, only the final status is — the pairs must verify side by side, the
+  web zip must unpack to the flat four-file folder carrying the phone patch and
+  the thread-free marker, and the downloaded binary must boot, drive its CLI
+  with the export smoke's own flags, and replay a fixed-seed `sim` twice to
+  byte-identical output once the `tools/check.sh` `LEAK_BASELINE` line shape is
+  filtered. It runs on pushes to `main` (`release.yml` gained that trigger;
+  `export` and `deploy` gate themselves off for it, so a merge pays ~2 minutes
+  and no engine install) and on `workflow_dispatch` from any ref, which is how
+  a change to the job proves itself before it merges. (#67)
+
 ### Documentation
 
 - The release workflow's two phone-gate comments and one touch-gate failure string
