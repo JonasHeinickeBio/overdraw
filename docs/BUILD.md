@@ -156,8 +156,15 @@ proves the *bytes* rather than the behaviour:
 | no entry points outside the file | the pack cannot reference data that is not shipped |
 | the pack's file table — paths, sizes, md5s — is **identical to the Linux binary's**, and contains `project.binary`, `scenes/main.tscn.remap`, `scripts/cli/cli.gdc`, `scripts/cli/cli_runner.gdc` | the game inside the `.exe` is the same game the Linux smoke step booted and played minutes earlier, in the same job |
 
-Measured locally on the same preset: 34 pack entries, 113,617 bytes of data on both
-sides, `overdraw.exe` at 104,556,128 bytes.
+Measured in the release job itself, and locally before it: 34 pack entries carrying
+**113,617 bytes** of game data, identical on both sides. The pack block is 116,308
+bytes in `overdraw.exe` against 116,300 in the Linux binary — the 8-byte difference is
+the pack's own directory alignment, not content, which is why the gate compares the
+file tables entry by entry instead of comparing block sizes. The executable is
+**104,556,128 bytes** against the template's 104,544,768: the pack is appended and the
+PE resources (icon, version info) are rewritten in place, so the two are not meant to
+differ by the pack's length and a size diff against the template says nothing about
+what shipped.
 
 **What it does not prove: that `overdraw.exe` runs.** The `Smoke test Windows build`
 step asks the runner for wine and, when there is none, says so and moves on:
