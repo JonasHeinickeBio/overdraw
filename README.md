@@ -1,5 +1,7 @@
 # Overdraw
 
+▶ Play in the browser: <https://jonasheinickebio.github.io/overdraw/>
+
 A push-your-luck card game, built in Godot 4.3 with GDScript. You collect
 number cards and try to hold as many *different* values as you can before you
 draw a duplicate and lose the round — bank early and you're safe, bank late and

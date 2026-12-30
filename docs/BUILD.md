@@ -78,36 +78,64 @@ The exported page is the thread-free variant iff
 `grep 'GODOT_THREADS_ENABLED = false' index.html` matches — which is one of the
 things the CI smoke test asserts.
 
-**What the CI smoke test checks** (no browser on the runner): the checksum
-verifies side by side, the four files exist and are non-empty, `index.wasm`
-starts with the wasm magic bytes `00 61 73 6d`, `index.html` is the thread-free
-shell, and all four answer `200` when the unzipped folder is served over HTTP. A
-real engine boot is verified out of band: loading the served folder in headless
-Chromium prints
+**What the CI smoke tests check.** Two gates, both against the shipped zip. The
+byte-level one: the checksum verifies side by side, the four files exist and are
+non-empty, `index.wasm` starts with the wasm magic bytes `00 61 73 6d`,
+`index.html` is the thread-free shell, and all four answer `200` when the
+unzipped folder is served over HTTP. The browser one then boots those served
+bytes in headless Chrome (chromedriver driven over the W3C HTTP API from the
+stdlib, software WebGL2 via swiftshader) and greps the engine's own console
+output for
 
 ```
 Godot Engine v4.3.stable.official.77dcf97d8 - https://godotengine.org
 OpenGL API OpenGL ES 3.0 (WebGL 2.0 (OpenGL ES 3.0 Chromium)) - Compatibility - Using Device: WebKit - WebKit WebGL
 ```
 
-and the status overlay disappears, which is what `engine.startGame()` resolving
-looks like — i.e. the wasm instantiated, the `.pck` loaded and the main loop ran.
+plus the canvas carrying engine-assigned size attributes and the status overlay
+being gone — i.e. the wasm instantiated, the `.pck` loaded and the main loop
+ran. The same session then moves and clicks a real synthesized pointer and
+diffs the frames: clicking START must swap the menu for the table, and clicking
+empty menu space must change nothing (hovering START is reported as evidence that
+the point is over a control, not gated on).
 
-**Known gap:** the exported page boots and draws the menu but does not react to
-mouse clicks — tracked in [#20](https://github.com/JonasHeinickeBio/overdraw/issues/20),
-which carries the current node path and the fix. It is not the export pipeline:
-some full-screen container that `_ready()` leaves visible sits above `menu` in
+**Clicking used to be broken, and is now gated.**
+[#20](https://github.com/JonasHeinickeBio/overdraw/issues/20) swallowed every
+mouse event in the web build (and, sharing the picking code, the windowed one):
+a full-screen `MarginContainer` that `_ready()` left visible sat above `menu` in
 the root's child order, and `Viewport::_gui_find_control_at_pos` returns the
 first control that is visible, contains the point and is not
 `MOUSE_FILTER_IGNORE` — a `Container` defaults to `MOUSE_FILTER_PASS`, which
-still counts as the hit ("all containers should let mouse events pass by
-default", `Container::Container()`). So that container wins every pick and no
-menu control ever sees an event. Measured in the browser: clicking the centre of
-START's own rect leaves the canvas unchanged; making the offending container
-`MOUSE_FILTER_IGNORE` (or hiding it) makes START, HIT and STAY work through real
-mouse events. Because the picking code is shared, the windowed desktop build
-behaves the same way — a headless run cannot show that, since the dummy window is
-64x64 and events outside it are dropped before picking.
+still counts as the hit, so that layer won every pick and no menu control ever
+saw an event. `scripts/ui/main.gd` now keeps that layer as its own node
+(`table_root`) with `MOUSE_FILTER_IGNORE`, so hiding the table cannot leave an
+invisible hit-test blocker behind. The regression guards are
+`tests/test_ui_picking.gd` (real `InputEventMouseButton` through
+`root.push_input` at the 1280x720 design size) and the frame-diff clicks in the
+Chrome step above.
+
+## Play in the browser (GitHub Pages)
+
+**▶ <https://jonasheinickebio.github.io/overdraw/>** — the same web build the
+Release assets carry, deployed by the `deploy` job of
+`.github/workflows/release.yml` on every `v*` tag. It runs with `needs: export`,
+so a build reaches that URL only after both smoke gates above are green, and it
+ships the downloaded zip (checksum re-verified, root-flat unzip) rather than a
+second export.
+
+The site is configured with `build_type: workflow`: the artifact
+`actions/upload-pages-artifact` uploads *is* the source, so no branch is ever
+published (no `gh-pages`, no `/docs` folder) and a `workflow_dispatch` run of
+the Release workflow leaves Pages alone. To check the route again:
+
+```bash
+gh api repos/JonasHeinickeBio/overdraw/pages --jq '{build_type, html_url}'
+```
+
+The served page needs nothing special, for the same reason any other static host
+does: no COOP/COEP headers, because the build is the thread-free variant. Pages
+answers `content-type: application/wasm` for `index.wasm`, which is what
+`WebAssembly.compileStreaming` requires.
 
 ## Tested Godot versions
 
