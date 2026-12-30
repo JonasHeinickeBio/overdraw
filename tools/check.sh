@@ -31,7 +31,7 @@
 #
 # Usage: tools/check.sh    (run it from anywhere; paths resolve themselves)
 #        GODOT=/path/to/godot tools/check.sh
-#        GUT_TIMEOUT=180 SMOKE_TIMEOUT=90 tools/check.sh   (seconds)
+#        GUT_TIMEOUT=180 GUT_BUDGET_SECS=45 SMOKE_TIMEOUT=90 tools/check.sh   (seconds)
 set -euo pipefail
 
 SELF="${BASH_SOURCE[0]}"
@@ -70,8 +70,26 @@ echo "== Godot: $BIN ($ENGINE_VERSION)"
 # run's wall clock on, the shape of the noise every engine is allowed to print,
 # and a way to ask which engine is actually running.
 TIMEOUT_BIN="$(command -v timeout || true)"
-GUT_TIMEOUT="${GUT_TIMEOUT:-180}"    # the suite itself takes ~5s, fuzz included
+GUT_TIMEOUT="${GUT_TIMEOUT:-180}"    # hang ceiling only; a green stage-3 run takes ~13s
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-90}"
+
+# GUT_BUDGET_SECS — stage 3's runtime gate. GUT_TIMEOUT above only fires when the
+# run never finishes (124), so it is blind to the slow-but-green creep — a fuzz
+# seed that stops being bounded, an accidental O(n^2), a test that spins — which
+# rides through for months and only shows up as a CI flake when it finally crosses
+# the hang ceiling. This gate catches it while the run is still green, so a
+# regression is a red check.sh at the commit that caused it, not a mystery timeout
+# on an unrelated PR weeks later.
+#
+# Baseline (measured on this machine's pinned pair, Godot 4.8.stable + vendored GUT
+# 9.7.1, 2026-12-30, timing the exact command stage 3 runs, three back-to-back
+# runs): 12.4s / 12.3s / 12.7s — max 12.7s. The budget is that max with the same
+# generous shape as the other timeouts (max + 30s, ~= 3.5x measured), so a cold CI
+# runner or the suite legitimately gaining a handful of tests stays comfortably
+# green and the gate trips only on a real regression, not on normal growth. It is
+# an explicit budget, not a measured constant: raise it on a slow machine
+# (GUT_BUDGET_SECS=120 tools/check.sh) rather than skipping the stage.
+GUT_BUDGET_SECS="${GUT_BUDGET_SECS:-45}"
 
 # Allowlist 1, for every output-gated stage: the engine's own exit-time
 # resource-leak report. The GUI-smoke block below documents why it is allowed;
@@ -168,9 +186,18 @@ if [ -n "$TIMEOUT_BIN" ]; then
 	gut_cmd=("$TIMEOUT_BIN" -k 5 "$GUT_TIMEOUT" "${gut_cmd[@]}")
 fi
 gut_status=0
+# Wall clock of stage 3 alone, for the runtime budget below. SECONDS is a bash
+# builtin, not `date`, so the measurement does not depend on the `timeout` binary
+# existing at all: a run that finishes is timed on its own wall clock whether the
+# invocation was wrapped in `timeout` (GNU and uutils both) or ran bare (no
+# TIMEOUT_BIN, e.g. macOS). A run that never finishes is caught by GUT_TIMEOUT as
+# a hang (status 124) before this number is ever compared, so the budget only
+# ever sees runs that completed.
+gut_start=$SECONDS
 # tee, not a redirect: the live stream is GUT's own summary, and the test/assert
 # counts in it are what a CI reader wants to see; the copy is what we gate on.
 "${gut_cmd[@]}" 2>&1 | tee "$gut_log" || gut_status=$?
+gut_elapsed=$(( SECONDS - gut_start ))
 
 # Godot puts the *location* of a script error on the line after its message
 # ("SCRIPT ERROR: <msg>" then "          at: fn (res://file.gd:35)"), which a
@@ -220,8 +247,25 @@ if [ -n "$gut_verdict" ]; then
 	rm -f "$gut_log"
 	exit 1
 fi
+
+# Green so far (exit code clean, stderr clean).  Only now ask whether it was fast
+# enough: this way a slow *failure* still reports its real cause above, and this
+# gate fires solely on the slow-but-passing creep it exists to catch.  It is FAIL,
+# not WARN — this is a gate, and the budget is generous (see GUT_BUDGET_SECS), so
+# tripping it means a real regression, not CI jitter.
+if [ "$gut_elapsed" -gt "$GUT_BUDGET_SECS" ]; then
+	rm -f "$gut_log"
+	echo "FAIL: GUT stage took ${gut_elapsed}s > budget ${GUT_BUDGET_SECS}s"
+	echo "      The tests all passed; this is a runtime regression, not a test"
+	echo "      failure. Baseline for this pair is ~13s (see GUT_BUDGET_SECS"
+	echo "      above). Bisect the new slow test, or raise the budget on a slow"
+	echo "      machine: GUT_BUDGET_SECS=120 tools/check.sh. To re-run stage 3:"
+	printf '      %s\n' "${gut_cmd[*]}"
+	exit 1
+fi
+
 rm -f "$gut_log"
-echo "PASS: GUT tests (${gut_leaks} RID-leak line(s), ${gut_skew} gut_loader.gd:35 line(s) filtered)"
+echo "PASS: GUT tests in ${gut_elapsed}s (budget ${GUT_BUDGET_SECS}s; ${gut_leaks} RID-leak line(s), ${gut_skew} gut_loader.gd:35 line(s) filtered)"
 
 # ------------------------------------------------------------ GUI smoke (4/5)
 #
