@@ -286,9 +286,11 @@ then boots the GUI headlessly twice — the main scene for 20 frames, and a driv
 script that presses the UI's own buttons. Non-zero exit on any failure. Use
 `GODOT=/path/to/godot tools/check.sh` when the binary is not on `PATH`.
 
-The GUI steps matter because GUT only exercises `scripts/core`: everything in
-`scripts/ui/main.gd` would otherwise be unchecked. Godot exits **0** even when a
-script threw at runtime, so those steps also fail on any `ERROR:`,
+The GUI steps still earn their place: GUT covers `scripts/core` and drives the UI
+too (`tests/test_hotseat_ui.gd` pins the seat naming, `tests/test_ui_picking.gd`
+clicks the real scene), but only stages 4 and 5 boot `scenes/main.tscn` the way
+the engine does, in a process that runs the whole frame loop. Godot exits **0**
+even when a script threw at runtime, so those steps also fail on any `ERROR:`,
 `SCRIPT ERROR` or `Parse Error` line on stderr — except the engine's own
 exit-time `N RID allocations of type … were leaked at exit` reports, which a
 clean headless boot prints too and which no project code can prevent (the filter
@@ -296,15 +298,25 @@ is that one line shape, nothing else, and the count is echoed on the PASS line).
 
 Tests run under [GUT](https://github.com/bitwes/Gut) 9.7.1, vendored in
 `addons/gut/` (no submodule — the vendored GUT tracks the engine, and 9.7.1 is
-the release that loads on Godot 4.8). GUT only picks up files named `test_*.gd`
-under `res://tests`. To run it
-directly:
+the release that loads on Godot 4.8). That is **156 tests / 4917 asserts across
+13 scripts at this revision**; `tools/check.sh` stage 3 prints the live count, and
+it grows with every PR. GUT only picks up files named `test_*.gd` under
+`res://tests`. To run it directly:
 
 ```bash
 godot --headless --editor --quit --path .      # once, to build the class_name cache
 godot --headless --path . -s res://addons/gut/gut_cmdln.gd \
   -gdir=res://tests -ginclude_subdirs -gexit
 ```
+
+One of those scripts guards this file rather than the game:
+`tests/test_readme_commands.gd` parses the [CLI command reference](#cli-command-reference)
+table and the fenced `json` example above and compares them against what `cli.gd`'s
+`HELP` prints and `CliReport.snapshot()` returns — command words and aliases, each
+command's argument slots (including the optional ones, which is how `sim`'s
+`csv|jsonl` and `json`'s `on|off` stay documented), and the `state` keys. Writing a
+command in one place and not the other fails the gate instead of quietly
+misleading whoever reads it first.
 
 ---
 
