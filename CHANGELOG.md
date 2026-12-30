@@ -13,7 +13,20 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
+
+## [0.2.2] - 2026-12-30
+
+Tag `v0.2.2`; PRs #51–#62. Shipped as `overdraw.x86_64` and
+`overdraw-web-v0.2.2.zip`, each with a `.sha256`, exported with the **Godot 4.8**
+release templates.
+
+The headline of this release is the browser build becoming phone-usable and
+staying that way: the release workflow patches the exported web shell for the
+phone viewport and then proves the contract on the packaged zip, in a desktop
+browser and in a phone-emulated one. The other half is guardrails around the
+documentation — the rulebook's `file:line` citations and the README CLI table are
+now both checked against the code they describe, in the gate and in CI.
 
 ### Added
 
@@ -26,6 +39,28 @@ Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
   `tools/check.sh` as stage 6, so moving lines in a cited file now fails the gate
   instead of silently invalidating the rulebook. The 12 problems it reported on
   arrival are fixed in the same PR; none baselined. (#51)
+- A second README guard, `tests/test_readme_cli.gd`, pinning the CLI command
+  reference to the three surfaces that decide what the CLI actually runs —
+  `COMMAND_WORDS`, the `match cmd:` arms of `_handle`, and `ARG_MAX` — in both
+  directions, and proving the result at runtime by handing each documented word to
+  `run_line` and checking a handler took it. The unknown-command marker gets a
+  negative control so that check cannot pass vacuously, and a documented argument
+  slot with no `ARG_MAX` entry now fails. It reads the table through
+  `tests/test_readme_commands.gd`'s own parser, so the two guards cannot disagree
+  about what the README advertises. (#56)
+
+### Fixed
+
+- The published Web build is now set up for phones. Godot 4.8's stock web shell
+  left pinch and double-tap zoom, page pan and pull-to-refresh reachable in the
+  middle of a game, because its viewport meta carries no `viewport-fit` or
+  `user-scalable`, its `overscroll-behavior` is left `auto`, and its
+  `touch-action` never reaches the canvas — the element a tap actually lands on,
+  and a property that does not inherit. The export step now patches `index.html`
+  before packaging: viewport locked to the device, root scroller pinned,
+  `touch-action` and `user-select` on the canvas itself. The anchors are asserted
+  before anything is touched, so a shell whose format changed fails the build
+  instead of quietly shipping unpatched, and patching twice is a no-op. (#54)
 
 ### Continuous integration
 
@@ -38,6 +73,38 @@ Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
   quietly halving the check. (#52)
 - The CI gate step's comment now lists all six stages — it described five and
   predated the citation stage. (#52)
+- The gate now reports its own citation coverage: stage 6 runs `citecheck.py` with
+  `-v`, so the one command that answers "is this green?" shows which layers
+  checked the rulebook and whether the drift layer had history to work with, and
+  the FAIL hint points at the note lines it already printed instead of asking for
+  a re-run. The CI step drops its own duplicate `citecheck -v` invocation and
+  collapses to the bare gate piped through `tee` under `set -o pipefail`, keeping
+  the assertion on the `drift layer on` line as the thing with teeth.
+  `scripts/cli/report.gd`'s two header comments still pointed at `cli.gd` for the
+  command engine that #49 moved to `cli_session.gd`; comment-only, so no rulebook
+  anchor shifted. (#53)
+- Two phone gates in the release export job, both read off the packaged artifact
+  rather than the patcher's self-check: a grep asserting exactly one viewport meta
+  with `viewport-fit=cover` and `user-scalable=no`, one mobile marker and a
+  thread-free build in the shipped zip; and real Chrome under 390×844 mobile
+  emulation with touch, where the canvas rect must fill the window and a W3C touch
+  pointer on the menu's START point (the desktop gate's own point, lifted from its
+  probe so the two cannot drift) must repaint the frame where a touch on empty
+  space leaves it unchanged. Pinch-zoom and safe-area insets are out of headless
+  Chromium's reach and are recorded as a gap rather than faked. (#57)
+
+### Testing
+
+- The scripted UI smoke walked the happy path of pass-and-play but never asked
+  what a player is shown at the awkward moments. New hotseat steps do: START
+  dealing behind the hand-off gate, READY pressed twice, a bust handing the device
+  to the next human, an Anchor parking `ACTION_PENDING` on a human mid-turn, and a
+  bot turn between two humans across the round boundary. Every new check reads the
+  rendered table — which card faces exist, which note replaced them, which score
+  lines are blank, which buttons respond — because the privacy gate lives in the
+  front end: the engine state underneath is correct in all of those frames no
+  matter what the UI paints. The completion marker now also names which tables the
+  run drove, without hardcoding a count. (#62)
 
 ### Documentation
 
@@ -54,6 +121,41 @@ Changes merged to `main` after the `v0.2.1` tag, not yet in a release.
   the start of `OS.get_cmdline_user_args()`, why `--headless` is mandatory without
   a display, the exported route's exit-1-on-failure against the wrapper's
   always-0 contract, and that a Web build has no CLI at all. (#52)
+- `README.md` gained an "On a phone" section covering what the patched shell buys
+  and what it does not: the table is designed at 1280×720 and keeps that aspect
+  rather than stretching it, so held upright a phone gets the whole menu in a
+  short band across the middle of the screen until it is rotated, and the rules
+  are added by the release workflow's patch step, so a build you export yourself
+  gets Godot's stock shell without them. (#54)
+- `AGENTS.md`'s description of the CI gate replaced the stale pre-flight
+  `citecheck -v` step with what the job runs now: `tools/check.sh` as a single
+  `tee`'d gate under `set -o pipefail`, with stage 6 printing the layer coverage
+  and the step asserting on it. `docs/BUILD.md`'s tested-versions matrix gained a
+  Godot **4.9-dev1** row — the whole gate green and GUT 9.7.1 loading clean, the
+  only one-time churn being `use_missing_glyph=false` added to the vendored font
+  `.import` sidecars. (#55)
+- The README's Testing prose claimed the gate was five stages while
+  `tools/check.sh` runs six, leaving the citation stage out of the sentence that
+  purports to be the whole gate; it now names all six, and credits both README
+  guard suites rather than only `test_readme_commands.gd`. (#58)
+- The README project-layout tree lumped the GUI boot and GUI drive stages into
+  one "GUI smoke" line, and the PR template's verification checkbox listed three
+  of the six stages. Both now say what the gate actually runs. (#59)
+- `docs/RULES.md` closed three gaps: **§9 Passing the device** documents what the
+  hotseat hand-off screen hides, and the fact that hand privacy is a front-end rule
+  the engine cannot be told about; **§10 Naming a seat in the CLI** the quote-aware
+  word grammar behind `action "Bot 2"` and where a bare name stops working; and
+  **Appendix C Replaying a game** the recipe for reproducing one exactly — a fixed
+  seed already re-deals identically in the CLI, the GUI and the tests, so what was
+  missing was the documentation rather than a `replay` command, and only `autoall`
+  and `sim` transcripts are complete records, because a seed does not replay a
+  human's decisions. (#60)
+- `docs/BUILD.md` still described the web smoke as two gates against the shipped
+  zip. Recounted from the release workflow's own step names it is four — the
+  byte-level check, the desktop headless-Chrome boot-and-click gate, and the two
+  phone gates #57 added — with the packaged-artifact grep named as what catches an
+  unpatched page and the headless gap left stated rather than smoothed over. The
+  Pages section's inherited "both smoke gates above" is corrected to match. (#61)
 
 ## [0.2.1] - 2026-12-30
 
@@ -266,7 +368,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.1...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.2
 [0.2.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.1
 [0.2.0]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.0
 [0.1.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.2
