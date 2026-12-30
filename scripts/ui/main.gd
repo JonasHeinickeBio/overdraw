@@ -8,7 +8,11 @@ extends Control
 ## Hotseat (pass-and-play): 2-4 human seats share this device. The table only
 ## ever shows the hand of the human whose turn it is, and every change of hands
 ## goes through a "Pass to Player N / READY" gate so the next player cannot see
-## the previous one's cards. Bot seats are unaffected and play themselves.
+## the previous one's cards. While that gate is up the log panel and the one-line
+## status are redacted too: a hidden seat's card faces print as "a card" and the
+## numbers that would name its hand are degraded to words, so the record of the
+## last turn cannot be read over the barrier. Bots are unaffected and play
+## themselves; the engine log itself is never edited (docs/RULES.md §9).
 
 const BG := Color("#1b1e2b")
 const PANEL := Color("#262a3d")
@@ -562,6 +566,13 @@ func refresh() -> void:
 	if state == null:
 		return
 	_sync_ready_gate()
+	if _gate_on():
+		# The one-line status gets the same treatment as the log: a human's action
+		# flash from the seat that just ended ("You drew 7 — BUST!") must not linger
+		# into the next player's gated frame. There is no message that belongs on a
+		# hand-off — the pass banner in the centre is the whole screen — so it is
+		# cleared rather than redacted, which also covers the bot-flash wording.
+		message_label.text = ""
 	round_label.text = "Round %d" % state.round_number
 	deck_label.text = "Deck: %d" % state.deck.size()
 	_sync_log()
@@ -742,19 +753,139 @@ func _last_scorer() -> int:
 
 
 func _sync_log() -> void:
+	# Trim/reset only when the engine's ring buffer wrapped under us (see _add_log):
+	# a new game clears it in _on_start, so last_log_index==0 already there.
 	if last_log_index > state.log.size():
 		last_log_index = 0
 		for child in log_box.get_children():
 			child.queue_free()
 	while last_log_index < state.log.size():
 		var l := Label.new()
-		l.text = state.log[last_log_index]
+		l.set_meta("raw", state.log[last_log_index])  # the engine's own line, untouched
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		l.add_theme_font_size_override("font_size", 12)
-		l.modulate = TEXT if not state.log[last_log_index].begins_with("---") else ACCENT
 		log_box.add_child(l)
 		last_log_index += 1
+	# Redaction is a per-rendered-frame concern, not a bake-on-append one: every
+	# line on the panel is re-derived from the engine's original text against the
+	# CURRENT gate state. A line that was public when written (a bot's play, or a
+	# revealed seat's own draw) becomes private the moment the next seat's gated
+	# frame comes up, and public again once that seat is on the clock. state.log
+	# itself is never mutated — the CLI transcript and the byte-identity gate are
+	# untouched, because they read the engine, not this panel.
+	for child in log_box.get_children():
+		if child.is_queued_for_deletion():
+			continue  # the previous game's labels leave the tree at the end of frame
+		var raw: String = child.get_meta("raw")
+		child.text = _redact_log_line(raw)
+		child.modulate = TEXT if not raw.begins_with("---") else ACCENT
 	log_scroll.scroll_horizontal = 0
+
+
+# ---------------------------------------------------------------- log redaction
+#
+# Pass-and-play privacy on a gated frame. These helpers turn one engine log line
+# into the version that is safe to *paint* while the device is changing hands: a
+# hidden seat's card faces become "a card", and the numbers that name its hidden
+# hand (the round score it banked, stayed on, or lost, and the round score an
+# Anchor forced out of a hidden rival) are degraded to words. The scoreboard stays
+# honest: running totals, the fixed Overdraw bonus, the winner's final and the
+# public "Squall"/"Anchor"/"Parachute" action words are never touched. Nothing
+# here mutates `state.log` — every line is re-derived from the engine text each
+# frame (see _sync_log), so the headless CLI transcript is byte-for-byte unchanged.
+
+## The redacted form of one engine log line for the frame being rendered now.
+func _redact_log_line(line: String) -> String:
+	# Only the gated frame needs redaction. When the gate is down the on-screen
+	# human is the seat on the clock (or it is a bot's turn or a round end), and
+	# every line the panel can then hold is one the game makes public anyway.
+	if not _gate_on():
+		return line
+	# "X anchors Y — forced to bank N": the number is the TARGET's hand, not the
+	# actor's, so it is judged on Y. The anchor line names no drawn card face of
+	# its own, so nothing else about it is private.
+	if line.contains(" anchors ") and line.contains(" — forced to bank "):
+		var tail := line.get_slice(" — forced to bank ", 1)  # "N" (the target's round score)
+		var target := line.get_slice(" — forced to bank ", 0).get_slice(" anchors ", 1)
+		if _name_is_hidden_human(target):
+			return line.replace(" — forced to bank " + tail, " — forced to bank their round")
+		return line
+	var actor := _line_actor(line)
+	if actor < 0:
+		return line  # a round header, "New game", or a win line: no seat is spoken of
+	if _is_bot(actor):
+		return line  # bot hands are open book in this UI, gate or no gate
+	# A hidden human seat: its drawn card faces and its own composition numbers go.
+	line = _hold_parachute(line)
+	line = _hide_card_after(line, " draws ")
+	line = _hide_card_after(line, " is forced to draw ")
+	line = _hide_card_after(line, " discards opening ")
+	line = _hide_card_after(line, " BUSTS on ", "!")
+	line = _hide_card_after(line, " on a duplicate ", "", "card")
+	line = _hide_card_after(line, "flips ")
+	line = _hide_card_after(line, " drops the ", "", "action")
+	return _hide_round_score(line)
+
+
+## Which seat (if any) a line is spoken about: the engine always writes its lines
+## as "<name> <verb>", so the actor is the leading player name. `*** … WINS ***`,
+## `--- Round …` and `New game:` match none and return -1.
+func _line_actor(line: String) -> int:
+	for i in range(state.players.size()):
+		var nm: String = state.players[i].name
+		if line == nm or line.begins_with(nm + " ") or line.begins_with(nm + "'"):
+			return i
+	return -1
+
+
+## Is this bare seat name a human whose hand is private on the current frame?
+## While the gate is up no human seat is revealed, so any human name is hidden and
+## any bot name is not; a name that is not a seat's (never expected) is not hidden.
+func _name_is_hidden_human(nm: String) -> bool:
+	for i in range(state.players.size()):
+		if state.players[i].name == nm:
+			return not _is_bot(i)
+	return false
+
+
+## Replace the one whitespace-delimited card token that follows `marker` with
+## `a card`, keeping any `trailing` punctuation the engine glued to it and every
+## other token in the line untouched — so a card whose face is digits never
+## corrupts an unrelated number sharing the line.
+func _hide_card_after(line: String, marker: String, trailing := "", repl := "a card") -> String:
+	var i := line.find(marker)
+	if i < 0:
+		return line
+	var start := i + marker.length()
+	var word := line.substr(start).get_slice(" ", 0)
+	if word == "":
+		return line
+	if trailing != "" and word.ends_with(trailing):
+		return line.replace(marker + word, marker + repl + trailing)
+	return line.replace(marker + word, marker + repl)
+
+
+## "X hits OVERDRAW!" is public (the rivals row carries the +OVERDRAW marker) but
+## "X holds a Parachute" names a specific card still in a hidden hand.
+func _hold_parachute(line: String) -> String:
+	return line.replace(" holds a Parachute", " holds a bonus card")
+
+
+## Degrade the hidden seat's composition numbers to words: the round score it
+## stayed on, lost, or banked. The running total in "banks N (total M)" is public
+## and stays; only N (which is `round_score()`, a sum over the hidden row) goes.
+func _hide_round_score(line: String) -> String:
+	var i := line.find(" stays with ")
+	if i >= 0:
+		return line.substr(0, i) + " stays"
+	i = line.find(" loses the round (")
+	if i >= 0:
+		return line.substr(0, i) + " loses the round"
+	i = line.find(" banks ")
+	if i >= 0:
+		var j := line.find(" (total ")
+		return line.substr(0, i) + " banks their round" + (line.substr(j) if j > i else "")
+	return line
 
 
 # ---------------------------------------------------------------- input
@@ -782,6 +913,12 @@ func _cue_hit(r: Dictionary) -> void:
 
 
 func _on_hit() -> void:
+	# Defensive gate: a scripted press of this handler would otherwise act for the
+	# next player while the pass-device gate is up. The buttons are already disabled
+	# (`refresh()`), but the handler is also reachable by name (the smoke driver and
+	# `capture_shots.gd`), so the gate is tested here too.
+	if _gate_on():
+		return
 	if state.phase != GameState.Phase.TURN:
 		return
 	# hit() hands the turn over, so keep the drawing seat's name.
@@ -804,6 +941,8 @@ func _on_hit() -> void:
 
 
 func _on_stay() -> void:
+	if _gate_on():
+		return
 	if state.phase != GameState.Phase.TURN:
 		return
 	var p := state.players[state.current]
