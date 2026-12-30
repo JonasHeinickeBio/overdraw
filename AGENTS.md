@@ -163,7 +163,8 @@ really printed, run the stage by hand (see Quick Start).
 names it produces), the menu's "How to play" rules card, HIT, STAY, NEXT ROUND, an
 Anchor target, a Squall drop, and the bot timer's callback, on a fixed seed and
 with the deck stacked where a specific card is needed. It prints `UI_SMOKE_OK`
-plus a check count (65 checks at this revision), or `UI_SMOKE_FAIL: <what>` and
+plus a check count (the live number `tools/check.sh` stage 5 shows), or
+`UI_SMOKE_FAIL: <what>` and
 exit 1. Keep
 it in sync when you rename a UI handler — it calls those handlers by name on
 purpose, because that is what lets one headless run cover the whole table. What
@@ -423,7 +424,11 @@ Rules of thumb:
   given revision the capture is byte-stable across runs, so a re-capture that only
   fixed one defect should leave the other four `cmp`-identical to what is committed.
 - **AGENTS.md** (this file) — canonical for agents. Update it when commands,
-  layout, versions or the gate change.
+  layout, versions or the gate change. It deliberately carries **no test, assert
+  or file counts**: the live suite size moves with every merged PR and quoting it
+  here has already drifted repeatedly, so this file points at README's Testing
+  section and at `tools/check.sh` (stage 3 prints the live count) instead of a
+  number. Don't reintroduce counts here.
 - **CLAUDE.md** — must stay exactly `@AGENTS.md`. Never duplicate content there;
   if two agent docs disagree, merge into this file.
 
@@ -432,8 +437,8 @@ Rules of thumb:
 MVP complete: the rules engine (`scripts/core`), the bot opponent (`Bot`), the
 headless agent-playable CLI (`scripts/cli` + `./overdraw`), the GUI (menu with a
 Humans control, table, log, bot turns, local pass-and-play for 2-4 humans behind a
-READY gate), a GUT suite (156 tests / 4917 asserts across 13 scripts at this
-revision — `tools/check.sh` stage 3 prints the live count, and it grows with
+READY gate), a GUT suite (current counts: README's Testing section, or run
+`tools/check.sh` — stage 3 prints the live count, and it grows with
 every PR), a GDScript parse gate plus a headless GUI smoke (`tools/check.sh` +
 `scripts/tools/ui_smoke.gd`), GitHub Actions CI (`.github/workflows/ci.yml`, also
 runnable by hand via `workflow_dispatch`), a tagged release workflow exporting both
