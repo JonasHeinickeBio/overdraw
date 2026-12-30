@@ -31,12 +31,15 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
   subsystem), the embedded pack's trailer, every entry re-hashed against the md5 its
   directory records, and the whole file table compared against the Linux binary this
   same job just booted and played — 34 entries, identical sizes and md5s, so the
-  game inside the `.exe` is provably the game the Linux smoke ran. What is still not
-  proven is that it starts: ubuntu-latest has no wine (measured in the job log), and
-  the job does not install one for a tag release, so `docs/BUILD.md` says which half
-  of the Windows claim rests on measurement and which on a first run nobody has
-  reported yet. A dispatch-only `wine_experiment` input exists to re-measure what
-  that install would cost. (#76)
+  game inside the `.exe` is provably the game the Linux smoke ran. Then the job runs
+  it: `Smoke test Windows build (wine)` installs wine64 when the image has none (32–57
+  s of apt, ~9 s for the prefix, measured on ubuntu-latest — which ships neither `wine`
+  nor `wine64`, and where apt's `wine64` package installs only the former), boots the
+  export, plays the same fixed-seed CLI session, and prints both platforms' round lines
+  side by side; they are byte-identical. The step is fatal once a launcher exists, and
+  only the install is allowed to fail soft, so a mirror outage costs the runtime proof
+  and not the release. What CI still cannot observe is the windowed path on a real
+  driver: wine is not Windows, and no human has reported a first run on one. (#76)
 
 ### Changed
 

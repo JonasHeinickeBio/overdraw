@@ -124,19 +124,21 @@ dispatch run of 2026-12-30, step windows from the job log:
 
 | Step | Time |
 | --- | --- |
-| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 12 s |
+| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 7 s |
 | Export Linux/X11 | 2 s |
 | **Export Windows Desktop** | **2 s** |
-| **Verify Windows export** (PE + pack, against the Linux binary) | 1 s |
-| **Smoke test Windows build (wine)** — install, prefix, boot, CLI session | **74 s** |
+| **Verify Windows export** (PE + pack, against the Linux binary) | <1 s |
+| **Smoke test Windows build (wine)** — 32 s apt, 8 s prefix, boot, CLI session | **41 s** |
 | Upload Windows artifact | 3 s |
-| The whole `export` job, three builds + five browser gates + uploads + the notes dry pass | **153 s** |
+| The whole `export` job: three builds, the wine run, five browser gates, uploads, notes dry pass | **108 s** |
 
 For comparison, the same job's two-platform self on the `v0.2.4` tag took **89 s**,
-against a `timeout-minutes: 30` ceiling. Nearly all of the added minute is `apt`
-installing wine (57 s of it), which buys the runtime proof below. There is no cache in
-front of the tpz or the templates, because the tpz is fetched whole on every run anyway
-and this workflow configures no runner-side cache for it.
+against a `timeout-minutes: 30` ceiling. Almost all of the added nineteen seconds is
+`apt` fetching wine, which buys the runtime proof below; measured variance there is
+wide (32 s in this run, 57 s in the run before it, on a 199 MB package set) and it is
+the only part of the leg that is not seconds. There is no cache in front of the tpz or
+the templates, because the tpz is fetched whole on every run anyway and this workflow
+configures no runner-side cache for it.
 
 Cross-exporting from Linux needs no Windows toolchain: the templates are prebuilt,
 `embed_pck` appends the pack to a copy of the template, and the version resource and
@@ -179,27 +181,34 @@ block sizes. The executable is **104,556,128 bytes** against the template's 104,
 the pack is appended and the PE resources are rewritten in place, so a size
 diff against the template says nothing about what shipped.
 
-Then `Smoke test Windows build (wine)` **runs it**, on the same Linux runner. The
-evidence from the measurement run (2026-12-30, dispatch, wine64 installed inside the
-job):
+Then `Smoke test Windows build (wine)` **runs it** — installs wine64 into the job when
+the image has none, boots the export, plays the same CLI session out of it, and prints
+what it did (verbatim from the green gate run, 2026-12-30):
 
 ```
-wine experiment: launcher resolved to '/usr/bin/wine64' (wine-10.0 (Ubuntu 10.0~repack-12ubuntu1))
-wine experiment: fresh prefix (wineboot --init) -> 9s (rc=0)
-wine experiment: overdraw.exe --headless --quit-after 5 -> 0s (rc=0)
-wine experiment: banner: Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
-wine experiment: CLI session -> 0s (rc=0)
-wine experiment: 'Round 1' lines in the CLI output: 1
+windows smoke: installed wine64 via apt in 32s
+windows smoke: launcher /usr/bin/wine64 (wine-10.0 (Ubuntu 10.0~repack-12ubuntu1))
+windows smoke: wine prefix ready in 8s
+windows smoke: booted in 0s
+windows smoke: CLI session played in 1s. Linux and Windows 'Round 1' lines, same seed:
+  --- Round 1 | phase: TURN | deck: 91 left ---
+  --- Round 1 | phase: TURN | deck: 91 left ---
+windows smoke: overdraw.exe boots and plays a fixed-seed game under wine
 ```
 
-Same binary, same `--headless` session the Linux smoke plays a few steps earlier, same
-fixed seed. The gate step (this workflow's current shape) adds the comparison the
-measurement could not make: it greps the round line out of both logs and prints them
-together, so a divergence in the game itself, not just in the exit code, is visible in
-the job — on Linux that line is `--- Round 1 | phase: TURN | deck: 91 left ---`. The
+Same exported binary, same `--headless` session the Linux smoke plays a few steps
+earlier, same fixed seed — and the two round lines above are the two logs greps out of
+`cli.log` and `win-cli.log`, printed next to each other because a divergence in the
+*game*, not just in the exit code, is the thing worth seeing. They are identical. The
 step is fatal from the moment a launcher exists: no engine banner, no round line, or a
-non-zero exit fails the release. Godot's exit-time RID/ObjectDB leak report appears in the wine log
-too — the same known baseline the Linux smoke filters, and not what this gate reads.
+non-zero exit fails the release. Godot's exit-time RID/ObjectDB leak report appears in
+the wine log too (the same known baseline the Linux smoke filters, documented above)
+and is not what this gate reads.
+
+The measurement run that justified the gate printed, before any of it was a check:
+`overdraw.exe --headless --quit-after 5 -> 0s (rc=0)` with
+`banner: Godot Engine v4.8.stable.official.6b1d9928d`, and a CLI session of `0s (rc=0)`
+carrying one `Round 1` line.
 
 Two measured details worth knowing before changing that step. The runner image has
 **neither** `wine` **nor** `wine64` (`command -v` finds nothing before the install), and
@@ -207,9 +216,9 @@ apt's `wine64` package installs `/usr/bin/wine64` while leaving plain `wine` to 
 `wine` metapackage, which wants `wine32` and an i386 architecture the image does not
 enable — so the step resolves `command -v wine || command -v wine64`, and a version of
 this gate that looked only for `wine` would have printed "unproven" on a runner that
-could run the asset. And the install is the whole cost: **57 s** of apt, 9 s of prefix,
-under a second per run. The prefix is ~1.2 GB on disk, which is ephemeral on a hosted
-runner and nothing else.
+could run the asset. And the install is the whole cost: 32–57 s of apt, ~9 s of prefix,
+under a second per run. The prefix is ~1.2 GB on disk, ephemeral on a hosted runner and
+nothing else.
 
 The install is the only part that is allowed to be non-fatal: if the mirror is down, the
 structural gate has already passed, so a failed `apt` prints a warning annotation and the
@@ -555,6 +564,7 @@ the whole release pipeline — the Linux binary and the Web/WASM build export on
 the headless-Chrome boot plus the synthesized-click gate pass (the engine-banner grep
 derives from `GODOT_VERSION`, so it needed no code change), and Pages redeploys to
 the new build. Also now covered, and by the release job rather than by a spike: the
-Windows x86_64 export (see the Windows build section). Still not covered: macOS
-exports, and the runtime of the Windows one — the pipeline proves the bytes, not the
-first run.
+Windows x86_64 export, which the release job now also runs under wine (see the Windows
+build section). Still not covered: macOS exports, and the windowed path of the Windows
+one — the pipeline proves the bytes and proves a headless game session, not the first
+click of a real desktop driver.

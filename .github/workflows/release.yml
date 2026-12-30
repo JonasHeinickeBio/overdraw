@@ -340,9 +340,9 @@ jobs:
       # Cross-exporting from Linux needs no toolchain beyond the template — Godot's
       # Windows templates are prebuilt, embed_pck appends the pack to a copy of the
       # template, and the version/icon resources are rewritten in-process by the
-      # editor (no mingw, no wine, no signing). Measured on 4.8-stable, from a local
-      # run of this exact preset: 5.7 s to export, and the two files it writes are
-      # overdraw.exe (104,556,128 bytes) and overdraw.console.exe (90,313).
+      # editor (no mingw, no signing, and no wine until after the bytes exist). Measured
+      # on 4.8-stable: 5.7 s to export locally, 2 s in this job, and the two files it
+      # writes are overdraw.exe (104,556,128 bytes) and overdraw.console.exe (90,313).
       #
       # The console stub is not decoration. The release template is a GUI-subsystem
       # executable, so a terminal that runs overdraw.exe gets no stdout back — and
@@ -364,10 +364,13 @@ jobs:
       # to the md5 its directory records, no entry points outside the file, and its
       # file table — path, size and md5 of real data — is identical to the table
       # inside the Linux binary that the step above just ran and played. The game
-      # inside the .exe is therefore the same game the Linux smoke exercised, which
-      # is as close to a proof of life as a runner without Windows gets. NOT proven,
-      # and not claimed: that it starts. The next step tries wine and records the
-      # verdict either way; docs/BUILD.md says which half is unproven.
+      # inside the .exe is therefore the same game the Linux smoke exercised. What this
+      # step cannot see is behaviour, and the next step supplies it from the same bytes:
+      # it installs wine64 when the image has none, boots the export, and plays a
+      # fixed-seed CLI session against the Linux binary's output. Three claims, kept
+      # apart in docs/BUILD.md: the container is valid (this step), the game runs (the
+      # next one), the windowed path on a real Windows driver works (nobody's evidence
+      # yet, wine or no wine).
       - name: Verify Windows export
         run: |
           cat > "$RUNNER_TEMP/verify_windows_export.py" <<'PY'
@@ -586,7 +589,7 @@ jobs:
               tail -8 /tmp/wine-apt.log
               exit 0
             fi
-            echo "windows smoke: installed wine64 via apt in $((SECONDS - t0))s (74 s of headroom-evidence: the same install measured 57 s here on 2026-12-30)"
+            echo "windows smoke: installed wine64 via apt in $((SECONDS - t0))s"
             winebin="$(command -v wine || command -v wine64 || true)"
             if [ -z "$winebin" ]; then
               echo "::warning::windows smoke: apt reported success but neither wine nor wine64 is on PATH — shipping unrun"
@@ -2212,7 +2215,7 @@ jobs:
           cat > "$RUNNER_TEMP/asset-usage.md" <<MD
           **Linux x86_64** — \`overdraw.x86_64\` (\`.sha256\`), one self-contained binary exported with the Godot ${GODOT_VERSION} release templates, game data embedded. Download, then \`chmod +x overdraw.x86_64 && ./overdraw.x86_64\` — or prove it runs with no display: \`./overdraw.x86_64 --headless --quit-after 5\`. The headless agent CLI is built into it: \`./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd autoall\`, or pipe command lines to \`./overdraw.x86_64 --headless ++ --cli\`. Same commands, same output as the in-repo \`./overdraw\` wrapper; the README has the command reference and docs/BUILD.md the details. This binary is booted and played by the job that built it.
 
-          **Windows x86_64** — \`overdraw.exe\` (\`.sha256\`) plus \`overdraw.console.exe\` (\`.sha256\`). Run **overdraw.console.exe** from a terminal: \`overdraw.exe\` is a GUI-subsystem executable, so it opens the game but prints nothing to the shell, and the CLI mode needs a console. Both are the same embedded game data. Unsigned — there is no code-signing certificate in this pipeline, so expect SmartScreen to ask. The export is produced and verified by this Linux job (structure and payload checked against the Linux binary, see docs/BUILD.md); it is **not executed** here, because ubuntu-latest has no wine. First-run results on real Windows are therefore not yet a claim this release makes.
+          **Windows x86_64** — \`overdraw.exe\` (\`.sha256\`) plus \`overdraw.console.exe\` (\`.sha256\`). Run **overdraw.console.exe** from a terminal: \`overdraw.exe\` is a GUI-subsystem executable, so it opens the game but prints nothing to the shell, and the CLI mode needs a console. Both are the same embedded game data. Unsigned — there is no code-signing certificate in this pipeline, so expect SmartScreen to ask. Produced, verified and **run** by this Linux job: the payload is checked against the Linux binary entry by entry, then wine64 boots this export and plays a fixed-seed CLI session whose round line matches the Linux one byte for byte. Not covered, by wine or anything else: the windowed path on a real Windows desktop driver. See docs/BUILD.md.
 
           **Browser (HTML5)** — \`$WEB_ZIP\` (\`.sha256\`). Unzip it into a folder and serve the folder: browsers refuse to run the wasm from \`file://\`, so \`cd\` in and run \`python3 -m http.server\`, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io) — it is exported without thread support, so no COOP/COEP headers are needed. The same bytes are also attached as \`overdraw-web.zip\`.
 
