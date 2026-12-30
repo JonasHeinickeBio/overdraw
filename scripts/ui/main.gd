@@ -502,6 +502,17 @@ func _build_table() -> void:
 func _big_button(text: String, color: Color) -> Button:
 	var b := Button.new()
 	b.text = text
+	# Out of the focus chain on purpose, and the reason is the one asymmetry of this
+	# game: a draw cannot be taken back. On the desktop a click leaves the button it
+	# hit focused, and a focused button answers Space and Enter with its own `pressed`
+	# (`_key_is_taken()` hands it the key) — so the player who clicked HIT and then
+	# pressed Enter, meaning "bank", would instead draw a second card. The table's
+	# whole keyboard interface is the two keys of `§12.2`, which the layer answers for
+	# the seat whose turn it is, so these four never need to hold it themselves.
+	# Everything else stays focusable and keeps its own answer to the press: the
+	# menu's buttons, the seed and players fields, and an action-target button, which
+	# names an opponent rather than taking a card back.
+	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(180, 44)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
@@ -1097,10 +1108,11 @@ const SETTINGS_SECTION := "menu"
 var settings_path := SETTINGS_PATH
 
 
-## Apply the remembered settings to the menu's own controls. A file that is
-## missing, empty, malformed, or holds a value of the wrong type is not an error:
-## every control keeps the default it was built with, which is exactly what a first
-## run shows (players 3, humans 1, seed 0, sound off).
+## Apply the remembered settings to the menu's own controls. Absence and unusability
+## are not errors, and they are not all the same thing either: no file at all leaves
+## every control on the value it was built with, while a key that is missing, wrongly
+## typed or out of range leaves that one control alone — the first clamps to what the
+## control allows, the second is no value at all.
 func _load_menu_settings() -> void:
 	var text := _settings_text()
 	if text == "":
@@ -1213,7 +1225,9 @@ func _remembered_bool(cfg: ConfigFile, key: String, fallback: bool) -> bool:
 #     `LineEdit`) safe before this layer says anything;
 #   * a focused, enabled `Button` is the one control that fires its own `pressed`
 #     on Space/Enter *and* leaves the key unhandled, so `_key_is_taken` answers for
-#     it. Without that the press a player aims at a focused HIT would draw twice.
+#     it. Without that, the press a player aims at the menu's focused "How to play"
+#     would both open the rules and start the game. The table's own four buttons are
+#     kept out of the focus chain for the same reason (`_big_button`).
 
 ## The two table keys, plus Enter on the menu's START. Echoes (a held key) are
 ## dropped: they would repeat a draw one frame after the press the player meant.
@@ -1263,9 +1277,11 @@ func _key_is_taken() -> bool:
 	if focus == null or not focus.is_visible_in_tree():
 		return false
 	if focus is BaseButton:
-		# A live button acts on Space/Enter on its own (and for the table's four
-		# buttons that is the same handler this layer would call). A disabled one
-		# does neither, so its key comes back here.
+		# A live button acts on Space/Enter on its own, so its press is its own. A
+		# disabled one does neither, so its key comes back here. The table's four
+		# action buttons are never in this branch: `_big_button` keeps them out of
+		# the focus chain, which is what makes Enter mean the same thing on every
+		# frame of a turn.
 		return not (focus as BaseButton).disabled
 	# The text fields. The engine already keeps their Enter, and a real
 	# text-carrying Space, out of unhandled input; stating the rule here is what

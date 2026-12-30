@@ -348,11 +348,13 @@ func _menu_keys(ui) -> void:
 
 
 func _table_keys(ui) -> void:
-	## Space and Enter on the table: which action each key is, that the key a focused
-	## control is holding stays with that control, and that a key with no answer
-	## (a bot on the clock, a key that means nothing here) does nothing at all. The
-	## human always gets the first turn of the round as dealer, so the first press
-	## here always has live HIT and STAY in front of it.
+	## Space and Enter on the table: which action each key is, that a table button can
+	## never be the control holding a key, and that a key with no answer (a bot on the
+	## clock, a key that means nothing here) does nothing at all. The human always gets
+	## the first turn of the round as dealer, so the first press here always has live
+	## HIT and STAY in front of it. `state` is re-read after every restart: START
+	## replaces the game, and an old reference would assert against a deck that is no
+	## longer the one on screen.
 	if not _restart(ui, "the keyboard walk"):
 		return
 	var state = ui.state
@@ -379,6 +381,7 @@ func _table_keys(ui) -> void:
 	# (3) Space is HIT, and it draws exactly the card that was on the deck.
 	if not _restart(ui, "the SPACE table"):
 		return
+	state = ui.state
 	_force_row(ui, HUMAN, 5)
 	_stack_deck(ui, [12, 11])
 	var held := _cards_in_play(ui)
@@ -389,32 +392,44 @@ func _table_keys(ui) -> void:
 	_check(_row_faces(ui, "You") == ["5", "12"],
 		"and it was the card that was on top of the deck (row %s)"
 		% ", ".join(_row_faces(ui, "You")))
-	# (4) The press belongs to the control holding the keyboard: an Enter aimed at a
-	# focused HIT is that button's draw, not the layer's bank. A live, focused Button
-	# fires its own `pressed` and still leaves the key unhandled (measured on 4.8), so
-	# this is the guard's contract asserted while a real player is in that state — they
-	# pressed the button, so it has the focus. Take the guard away and this check sees a
-	# banked seat instead of a drawn card.
-	if not _restart(ui, "the focused-button table"):
+	# (4) The button under the cursor must never be the thing holding these keys. On the
+	# desktop a click leaves that button focused, and a focused button answers Space and
+	# Enter with its own `pressed` (measured on 4.8, and asserted where it is reachable —
+	# the menu's own button — in `_menu_keys`): the player who clicked HIT and then
+	# pressed Enter, meaning to bank, would instead draw a second card. So the table's
+	# four buttons are kept out of the focus chain (`_big_button`). A pushed mouse event
+	# does not reach a laid-out button in a headless run, so the click itself cannot be
+	# reproduced here — but the state it leaves behind can be asked for directly: the
+	# button does not take the focus, and the Enter that follows banks. Take the
+	# focus_mode line away and both checks here go red, the second one on a drawn card.
+	if not _restart(ui, "the clicked-HIT table"):
 		return
+	state = ui.state
+	for b in [ui.hit_button, ui.stay_button, ui.ready_button, ui.next_button]:
+		_check(b.focus_mode == Control.FOCUS_NONE,
+			"'%s' is out of the focus chain, so a click on it leaves no key behind" % b.text)
+	ui.hit_button.grab_focus()
+	_check(not ui._key_is_taken(), "and asking the live HIT for the keyboard does not get it")
+	held = _cards_in_play(ui)
+	deck = int(state.deck.size())
+	_key(KEY_ENTER, 13)
+	_check(state.players[HUMAN].banked and _cards_in_play(ui) == held
+		and int(state.deck.size()) == deck,
+		"so ENTER on that frame banks instead of drawing again (faces %d -> %d, deck %d -> %d)"
+		% [held, _cards_in_play(ui), deck, int(state.deck.size())])
+	# (5) Now move the turn off the human for real: a row of 9 drawing 7 is 16, and the
+	# 12 under it busts it at 28, which hands the table to seat 1, a bot whose timer the
+	# driver never lets fire. HIT goes dead, nothing holds a key, and the layer has
+	# nothing to offer either.
+	if not _restart(ui, "the bot's frame"):
+		return
+	state = ui.state
 	_force_row(ui, HUMAN, 9)
 	_stack_deck(ui, [7, 12])
-	ui.hit_button.grab_focus()
-	_check(ui._key_is_taken(), "a focused, live HIT owns the key press")
-	held = _cards_in_play(ui)
-	_key(KEY_ENTER, 13)
-	_check(_cards_in_play(ui) == held + 1 and not state.players[HUMAN].banked,
-		"ENTER on a focused HIT drew rather than banking (faces %d -> %d, banked %s)"
-		% [held, _cards_in_play(ui), state.players[HUMAN].banked])
-	# (5) Now move the turn off the human for real: another card busts the row (9 + 7 is
-	# 16, + 12 is 28) and hands the table to seat 1, a bot whose timer the driver never
-	# lets fire. HIT is disabled, a control that cannot be used holds no keyboard of its
-	# own, and the layer has nothing to offer either.
 	ui._on_hit()
-	_check(ui.hit_button.disabled,
+	_check(ui.hit_button.disabled and state.current != HUMAN,
 		"HIT is disabled while the turn has moved off the human")
-	_check(not ui._key_is_taken(),
-		"a disabled button does not own the keyboard, so the layer answers for it")
+	_check(not ui._key_is_taken(), "and nothing on a bot's frame owns the keyboard")
 	deck = int(state.deck.size())
 	_key(KEY_SPACE, 32)
 	_key(KEY_ENTER, 13)
@@ -423,7 +438,7 @@ func _table_keys(ui) -> void:
 	# (6) A key that is bound to nothing here.
 	_key(KEY_A, 97)
 	_check(int(state.deck.size()) == deck, "an unbound key is not an action either")
-	ui.get_viewport().gui_release_focus()
+
 
 
 func _gate_keys(ui) -> void:

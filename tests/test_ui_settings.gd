@@ -152,6 +152,20 @@ func test_an_unreadable_value_refuses_the_whole_file() -> void:
 	assert_eq(int(_ui.seed_spin.value), SHIPPED_SEED, "and the bad seed is not a seed")
 
 
+func test_a_file_that_names_only_some_keys_applies_those() -> void:
+	## The asymmetry the fallback wording has to keep straight: a key the file does not
+	## carry is the only reason a control is left alone, and a key it does carry is
+	## applied even when its neighbours are missing. A file with nothing but six seats
+	## is still a file that asked for six seats.
+	_ui.seed_spin.value = 555
+	_ui.humans_option.select(2)
+	_write_scratch("[menu]\n\nplayers=6\n")
+	_ui._load_menu_settings()
+	assert_eq(int(_ui.players_spin.value), 6, "the one key it carries is applied")
+	assert_eq(int(_ui.seed_spin.value), 555, "and the keys it omits keep what they had")
+	assert_eq(_ui.humans_option.selected, 2, "including the humans index")
+
+
 func test_out_of_range_values_clamp_to_the_controls() -> void:
 	## A remembered 99 seats is a hand edit, not a crash: a `SpinBox` clamps its own
 	## value, and the human count is turned into an option index and clamped by hand

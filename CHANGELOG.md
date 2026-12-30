@@ -45,9 +45,10 @@ Changes merged to `main` after the `v0.2.3` tag, not yet in a release.
   thing the screen is asking for — READY at a hotseat hand-off, NEXT ROUND at the end
   of a round, otherwise bank — and on the menu Enter is START while no game is
   running. Both keys go through the same handlers the buttons are wired to, so the
-  pass-device gate of §9 guards a key press as well as a click, and a press aimed at
-  a focused button or a seed field being typed into belongs to that control.
-  `docs/RULES.md` §12.2. (#72)
+  pass-device gate of §9 guards a key press as well as a click. A press aimed at the
+  seed field being typed into belongs to that field, and the table's own buttons are
+  kept out of the focus chain, so the button you clicked cannot answer the next Enter
+  with another draw. `docs/RULES.md` §12.2. (#72)
 
 ## [0.2.3] - 2026-12-30
 
