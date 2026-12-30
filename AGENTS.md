@@ -537,7 +537,11 @@ and the capture tool that would catch a visual regression is not a gate.
 - Nothing here is a network service: the game runs offline, the CLI runs only
   local code. Do not add telemetry, remote asset downloads or third-party
   addons without a review — addons are vendored source that ships with the game.
-- CI runs on `ubuntu-latest` with a pinned Godot 4.8 download URL. Its one gate
-  is `tools/check.sh`, behind a pre-flight `python3 tools/citecheck.py -v` that
-  fails the job if the checkout loses the history stage 6's drift layer needs
+- CI runs on `ubuntu-latest` with a pinned Godot 4.8 download URL. Its one gate is
+  `tools/check.sh`, run as `./tools/check.sh | tee /tmp/overdraw-check.log` under an
+  explicit `set -o pipefail` — GitHub's default shell does not enable pipefail, so
+  without it a failing gate would report the exit status of `tee` rather than its
+  own. Stage 6 of that gate runs `tools/citecheck.py` with `-v`, so the log already
+  carries the citation layer-coverage line; the step then greps it for `drift layer
+  on`, failing the job when the checkout lost the history that layer needs
   (`fetch-depth: 0`). Do not add secrets or push-triggered deployments to it.

@@ -199,6 +199,7 @@ vendored GUT 9.4.0 and changed no project files. It has since been acted on: as 
 | 4.6.3-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | GUT 9.4.0 logs one `SCRIPT ERROR` at load (see below); GUT 9.6.1 here is 5/5 with a clean log |
 | 4.7.2-stable | clean, no stderr | 9.4.0 | 135/135, 4751 | all modes exit 0 | 5/5 pass | same `SCRIPT ERROR`; same sidecar churn as 4.6.3; GUT 9.7.1 here is 5/5 with a clean log |
 | **4.8-stable** (project on this version) | clean, no stderr | spike: 9.4.0 · **now: 9.7.1** | spike: 135/135, 4751 · **now: 156/156, 4917** | all modes exit 0 | 5/5 pass | spike row used 9.4.0 and logged one `SCRIPT ERROR`; the project now ships 4.8 + 9.7.1, re-measured 2026-12-30 (v0.2.0) with a clean log — 0 stderr gate lines |
+| 4.9-dev1 | clean, no stderr | 9.7.1 (as vendored) | 184/184, 5019 asserts | all modes exit 0 | full gate green (6/6 stages) | dev snapshot `4.9.dev1.official.1d0a6fe97`, probed 2026-12-30 against `main` at `64e056b`; **not a pinned pairing** — the whole current gate is green and GUT 9.7.1 loads with 0 filtered error lines (no `gut_loader.gd:35` quirk); its only side effect is one-time: the first import adds `use_missing_glyph=false` to the 12 GUT font `.import` sidecars (no `.uid` churn), so `git status` is dirty until they are re-committed |
 
 No game-code change was needed for any version, and no engine printed a
 deprecation warning for anything in `scripts/`, `scenes/` or `tests/` — up to and
