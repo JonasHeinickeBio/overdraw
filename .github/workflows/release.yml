@@ -5,10 +5,17 @@ name: Release
 # the browser (HTML5) build attached, and ships the same browser build to GitHub
 # Pages so the game is playable from a link. Tests live in ci.yml; this workflow
 # only exports, smokes, publishes and deploys.
+#
+# Pushes to main trigger exactly one job: verify-latest-downloads, the tripwire
+# on the published durable (/releases/latest/download/) asset names. The export
+# and deploy jobs gate themselves off for non-tag pushes, so a merge never pays
+# for (or publishes) an export run.
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -33,6 +40,10 @@ jobs:
   export:
     name: Export Linux x86_64 + Web
     runs-on: ubuntu-latest
+    # Tag pushes and workflow_dispatch, as before the main-branch tripwire job
+    # below joined this workflow: `github.event_name != 'push'` is the dispatch
+    # case, `startsWith` the tag case, and only a push to main is skipped.
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v')
     # Bound the whole job, not just the steps that have a reason to be slow: the
     # 4.8 smoke hang in the step below would otherwise have eaten the runner's
     # six-hour limit instead of turning the release red in minutes.
@@ -410,7 +421,9 @@ jobs:
 
       # One zip, entries at the archive root: `unzip -d anywhere && open
       # index.html`, and it is what itch.io/GitHub Pages want (they reject a
-      # nested folder or need an index.html at the top level).
+      # nested folder or need an index.html at the top level). The same bytes
+      # ship a second time under a version-free name so the durable
+      # /releases/latest/download/ URL works for the web build too.
       - name: Package web build
         run: |
           # The asset name carries the version, so it has to be the tag on a tag
@@ -423,8 +436,19 @@ jobs:
           mkdir -p dist
           ( cd "$WEB_DIR" && zip -qr "$GITHUB_WORKSPACE/dist/overdraw-web-$ver.zip" . )
           ( cd dist && sha256sum "overdraw-web-$ver.zip" > "overdraw-web-$ver.zip.sha256" )
+          # The durable alias, byte-identical to the tagged zip by construction.
+          # The Linux asset gets this for free — the export has always named the
+          # binary overdraw.x86_64, so the version-free URL was true there from
+          # the start — but the web zip's name carries the tag, so the alias has
+          # to be made here. Copied, never re-zipped: a second `zip` run could
+          # differ from the tagged asset in metadata and split the two checksum
+          # contracts apart, a `cp` cannot. Written in dist/ against the bare
+          # filename, the same side-by-side `sha256sum -c` contract as every
+          # other asset in this workflow.
+          ( cd dist && cp "overdraw-web-$ver.zip" overdraw-web.zip \
+            && sha256sum overdraw-web.zip > overdraw-web.zip.sha256 )
           ls -l dist
-          cat "dist/overdraw-web-$ver.zip.sha256"
+          cat "dist/overdraw-web-$ver.zip.sha256" "dist/overdraw-web.zip.sha256"
 
       # Byte-level gate: the checksum verifies side by side (the same contract as
       # the Linux asset), every file index.html loads is present, the wasm carries
@@ -436,6 +460,12 @@ jobs:
         run: |
           cd dist
           sha256sum -c "$WEB_ZIP.sha256"
+          # The durable alias, checked as its own contract: its sidecar must
+          # verify against the alias, and the alias must be the tagged zip's
+          # bytes exactly (the two names ship together or not at all, and every
+          # future /releases/latest/download/ link serves this file).
+          sha256sum -c overdraw-web.zip.sha256
+          cmp overdraw-web.zip "$WEB_ZIP"
           unzip -qo "$WEB_ZIP" -d unpacked
           cd unpacked
           for f in index.html index.js index.wasm index.pck; do
@@ -1243,6 +1273,8 @@ jobs:
           path: |
             dist/${{ env.WEB_ZIP }}
             dist/${{ env.WEB_ZIP }}.sha256
+            dist/overdraw-web.zip
+            dist/overdraw-web.zip.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -1264,15 +1296,22 @@ jobs:
 
           The headless agent CLI is built into this binary: ./overdraw.x86_64 --headless ++ --cmd \"new 1 2 42\" --cmd autoall, or pipe command lines to ./overdraw.x86_64 --headless ++ --cli. Same commands and same output as the in-repo ./overdraw wrapper — see the README for the command reference and docs/BUILD.md for the details.
 
-          Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256"
+          Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256
+
+          This same browser build is also attached as overdraw-web.zip (+ .sha256), the version-free name under which every release's web build is reachable at https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/overdraw-web.zip — same bytes as overdraw-web-$tag.zip, so either name works."
           if gh release view "$tag" >/dev/null 2>&1; then
             # Release already exists (re-run of an older tag): top the assets up.
+            # The durable web alias rides along with the tagged assets: same
+            # bytes, different name, so the /releases/latest/download/ URL keeps
+            # resolving even if a future release ever renames the tagged asset.
             gh release upload "$tag" "$OUT" "${OUT}.sha256" \
-              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" --clobber \
+              "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" \
+              "dist/overdraw-web.zip" "dist/overdraw-web.zip.sha256" --clobber \
               || echo "::warning::could not attach assets to release $tag"
           else
             gh release create "$tag" "$OUT" "${OUT}.sha256" \
               "dist/$WEB_ZIP" "dist/$WEB_ZIP.sha256" \
+              "dist/overdraw-web.zip" "dist/overdraw-web.zip.sha256" \
               --verify-tag --title "Overdraw $tag" --notes "$notes" \
               || echo "::warning::could not create release for $tag (tag missing?)"
           fi
@@ -1344,3 +1383,119 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
+
+  # Tripwire for the durable download contract documented in docs/BUILD.md: the
+  # four version-free names under releases/latest/download/ must exist, verify,
+  # unpack and RUN. It checks what is published NOW, not what this workflow
+  # builds — hence no `needs: export` — and runs on every push to main, so a
+  # future rename of a shipped asset, a release published without the alias, or
+  # a corrupted sidecar goes red on the merge that would break the documented
+  # URLs, not at the next human following a rotted link.
+  #
+  # The GOTCHA this job is built around: /releases/latest/download/<name>
+  # answers 302 whether or not the asset exists — GitHub redirects the browser
+  # and only the target reports 404 — so a redirect-not-following HEAD probe
+  # passes on a missing file. Every check below therefore follows redirects and
+  # judges only the FINAL status (`curl -fL`: -f fails on a non-2xx final
+  # response), never the hop.
+  verify-latest-downloads:
+    name: Verify durable /releases/latest/download assets
+    needs: [] # deliberately parallel to export: this job reads the LIVE release, not this run's build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Main pushes (the tripwire) and any workflow_dispatch — including from a PR
+    # branch, so a change to this job proves itself green before it merges. Not
+    # tag pushes: while a tag builds, /releases/latest still points at the
+    # PREVIOUS release (or 404s before the first one exists), so this job would
+    # certify the wrong bytes while export is the one actually shipping them.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read # the assets are public; curl needs no token at all
+    steps:
+      - name: Download the four durable assets
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download"
+          mkdir -p durable && cd durable
+          # The exact names docs/BUILD.md advertises. An existing release must
+          # serve all four; a missing or renamed one is the failure this gate
+          # exists to catch, so no retry past 404s and no optional entries.
+          for f in overdraw.x86_64 overdraw.x86_64.sha256 overdraw-web.zip overdraw-web.zip.sha256; do
+            curl -fSL --retry 3 --retry-connrefused -o "$f" "$base/$f"
+            printf '%-28s %10d bytes\n' "$f" "$(stat -c %s "$f")"
+          done
+
+      # The side-by-side contract a downloader gets: each .sha256 was written
+      # against the bare filename, so -c works with the pair sitting next to
+      # each other, which is exactly the layout of the directory above.
+      - name: Verify the checksum pairs
+        run: |
+          set -euo pipefail
+          cd durable
+          sha256sum -c overdraw.x86_64.sha256
+          sha256sum -c overdraw-web.zip.sha256
+          echo "durable assets: both .sha256 sidecars verify against the bytes the version-free URLs serve"
+
+      # The same web contract the export job gates its own zip on, run against
+      # what the durable URL ACTUALLY serves: a flat folder, every file
+      # index.html loads present and non-empty, the wasm magic, the thread-free
+      # variant, and the phone patch — a durable link quietly serving a stale
+      # or unpatched zip is exactly the silent breakage this job is for. The
+      # file names come from export_path, so they are Godot-version-stable.
+      - name: Unpack and sanity-check the web zip
+        run: |
+          set -euo pipefail
+          cd durable
+          rm -rf web && unzip -qo overdraw-web.zip -d web && cd web
+          for f in index.html index.js index.wasm index.pck; do
+            test -s "$f" || { echo "FAIL: $f missing or empty in overdraw-web.zip"; exit 1; }
+          done
+          [ "$(od -An -tx1 -N4 index.wasm | tr -d ' \n')" = "0061736d" ] \
+            || { echo "FAIL: index.wasm is not a WebAssembly module"; exit 1; }
+          grep -q 'viewport-fit=cover' index.html \
+            || { echo "FAIL: overdraw-web.zip serves a page without the phone patch"; exit 1; }
+          grep -q 'GODOT_THREADS_ENABLED = false' index.html \
+            || { echo "FAIL: overdraw-web.zip is not the thread-free build"; exit 1; }
+          echo "durable web asset: flat folder of four real files, wasm is wasm, patched and thread-free"
+
+      # The downloaded binary, driven the way the release notes and docs/BUILD.md
+      # advertise it — `timeout`, `--headless`, `++ --cmd`, stdin from /dev/null,
+      # output to a file before any grep, the same flags as the export job's
+      # "Smoke test" step, which this mirrors. Not the old `godot --headless
+      # --main-pack <binary> -s res://scripts/cli/cli.gd` route: that needed an
+      # engine install, was retired in c1a9f10 because exported binaries ignore
+      # -s from 4.6 up, and here it would test the editor rather than the asset.
+      #
+      # The determinism half is the sim-byte-compare: the same fixed-seed `sim`
+      # run twice through the DOWNLOADED binary must answer byte-for-byte the
+      # same, once the engine's exit-time RID-leak line is filtered — the exact
+      # LEAK_BASELINE shape tools/check.sh uses, copied verbatim so the two
+      # gates cannot drift. Anything else that still prints ERROR fails here.
+      - name: Smoke the downloaded binary (CLI, sim determinism)
+        run: |
+          set -euo pipefail
+          cd durable
+          chmod +x overdraw.x86_64 # GitHub drops the exec bit on downloads
+          # Boots with no display, then plays: the two positive controls of the
+          # export job's smoke step, on the published asset this time.
+          timeout 120 ./overdraw.x86_64 --headless --quit-after 5 </dev/null
+          timeout 120 ./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd status \
+            </dev/null > cli.log 2>&1
+          grep -q "Round 1" cli.log
+          # One fixed seed, two runs, byte-identical verdicts. Seed 7, not 0:
+          # 0 re-seeds from the clock (see the sim pitfall in AGENTS.md).
+          timeout 120 ./overdraw.x86_64 --headless ++ --cmd "sim 3 2 7" </dev/null > sim1.log 2>&1
+          timeout 120 ./overdraw.x86_64 --headless ++ --cmd "sim 3 2 7" </dev/null > sim2.log 2>&1
+          LEAK_BASELINE='^ERROR: [0-9]+ RID allocations of type .+ were leaked at exit\.$'
+          for n in 1 2; do
+            grep -Ev "$LEAK_BASELINE" "sim$n.log" > "sim$n.clean" || true
+            if grep -q '^ERROR:' "sim$n.clean"; then
+              echo "FAIL: unexpected engine error from the downloaded binary (sim$n):"
+              grep '^ERROR:' "sim$n.clean" | head -5
+              exit 1
+            fi
+          done
+          cmp sim1.clean sim2.clean
+          grep -q '^sim: 3 games (3 completed), 2 bots' sim1.clean \
+            || { echo "FAIL: the fixed-seed sim did not play all three games out:"; tail -5 sim1.clean; exit 1; }
+          echo "downloaded CLI: boots, plays, and one fixed-seed sim is byte-reproducible through the durable URL"

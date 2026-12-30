@@ -100,8 +100,11 @@ engine) + `index.pck` (~70 KB, our game data) + the icon/splash PNGs. Godot has 
 
 CI zips that folder flat into `overdraw-web-<tag>.zip` (~8 MB — the wasm compresses
 well, and it is the whole download) plus a side-by-side `.sha256`, and attaches it
-to the same Release as the Linux pair. Flat means `unzip` gives you the files
-directly, which is what itch.io wants and what a Pages `docs/` folder wants.
+to the same Release as the Linux pair, together with a byte-identical copy under
+the durable name `overdraw-web.zip` (+ its own `.sha256`) so the
+`releases/latest/download/` link above works for the web build too. Flat means
+`unzip` gives you the files directly, which is what itch.io wants and what a Pages
+`docs/` folder wants.
 
 **Serving it.** A browser will not run the wasm from `file://` — serve the folder:
 
