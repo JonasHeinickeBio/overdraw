@@ -25,6 +25,13 @@ const CARD_COLORS := {
 	Card.Kind.PARACHUTE: Color("#5bb87a"),
 }
 
+## The headless agent CLI.  This frontend needs it for exactly one decision — the
+## moment it should not build an interface at all — because an exported binary can
+## only take commands here (`-s/--script` is editor-only since Godot 4.6).  See
+## scripts/cli/cli_runner.gd for the route and scripts/cli/cli_session.gd for the
+## engine it shares with the in-repo `./overdraw` wrapper.
+const CliRunner := preload("res://scripts/cli/cli_runner.gd")
+
 var state: GameState = null
 var menu: VBoxContainer
 ## The stacked menu body (title, options, START, "How to play"), hidden while the
@@ -83,6 +90,15 @@ var awaiting_ready := false
 
 
 func _ready() -> void:
+	# The agent CLI has to be served before anything is built: an exported binary
+	# cannot be handed `-s res://scripts/cli/cli.gd` any more (Godot 4.6 demoted
+	# --script to editor builds), so this scene is where a shipped `overdraw.x86_64`
+	# takes commands.  `cli_requested` is only ever true for an exported build that
+	# was actually given CLI arguments; the runner prints the session and ends the
+	# process, and this returns without touching the GUI (scripts/cli/cli_runner.gd).
+	if CliRunner.cli_requested():
+		add_child(CliRunner.new())
+		return
 	var bg := ColorRect.new()
 	bg.color = BG
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
