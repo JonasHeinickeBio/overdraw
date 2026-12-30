@@ -730,7 +730,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or headless: ./overdraw.x86_64 --headless -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. Checksum: sha256sum -c overdraw.x86_64.sha256
+          # The Linux notes used to advertise `./overdraw.x86_64 --headless -s
+          # res://scripts/cli/cli.gd -- cmd ...` for the agent CLI, which worked until
+          # Godot 4.5. From 4.6 an exported binary ignores -s (see the smoke step for
+          # the measured legend), so the notes now say so and give the --main-pack
+          # spelling, with docs/BUILD.md as the long version.
+          notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or prove it runs with no display: ./overdraw.x86_64 --headless --quit-after 5. Checksum: sha256sum -c overdraw.x86_64.sha256
+
+          The headless agent CLI is not a mode of this binary any more: since Godot 4.6 an exported binary silently ignores -s/--script, so the CLI runs by handing the same file to a ${GODOT_VERSION} editor build — godot --headless --main-pack ./overdraw.x86_64 -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. See docs/BUILD.md.
 
           Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256"
           if gh release view "$tag" >/dev/null 2>&1; then
