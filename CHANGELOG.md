@@ -13,7 +13,25 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.3` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
+
+## [0.2.4] - 2026-12-30
+
+Tag `v0.2.4`; PRs #72–#73. Shipped as `overdraw.x86_64` and
+`overdraw-web-v0.2.4.zip`, each with a `.sha256`, plus the version-free
+`overdraw-web.zip` alias and its sidecar, exported with the **Godot 4.8** release
+templates and published to GitHub Pages.
+
+The headline is that the game starts to remember its players, and the page the
+release job ships started to say what it is. The menu writes its settings out when
+START is pressed and reads them back on the next run, so replaying a seed is not a
+retyping job, and the table now answers Space and Enter through the same handlers
+the buttons use. The web shell gained the metadata a shared link should carry —
+title and blurb, Open Graph and Twitter card tags, `theme-color`, a linked
+`manifest.json` — behind a `Content-Security-Policy` meta that hashes the shell's
+own boot script rather than admitting inline script wholesale. This is the first
+tag cut after that step landed, so it is the first GitHub Pages deploy that serves
+it.
 
 ### Added
 
@@ -520,7 +538,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.3...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.4
 [0.2.3]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.3
 [0.2.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.2
 [0.2.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.1
