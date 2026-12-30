@@ -13,7 +13,23 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.3` tag, not yet in a release.
+
+## [0.2.3] - 2026-12-30
+
+Tag `v0.2.3`; PRs #64–#70. Shipped as `overdraw.x86_64` and
+`overdraw-web-v0.2.3.zip`, each with a `.sha256`, plus the version-free
+`overdraw-web.zip` alias and its sidecar, exported with the **Godot 4.8** release
+templates and published to GitHub Pages.
+
+The headline is that the download links the documentation advertises became true.
+The web build now ships under a version-free durable name beside its tag-carrying
+one, and a new CI job patrols the live URLs on every merge to `main`, so a
+`releases/latest/download/` path that 404s turns the build red instead of quietly
+serving a broken promise. The CLI reached the bot profiles for the first time —
+`profile` and `matchup`, built on one seat-override seam so that every existing
+`sim` transcript stays byte-for-byte identical — and the hotseat hand-off stopped
+printing the cards it exists to hide.
 
 ### Added
 
@@ -107,6 +123,14 @@ Changes merged to `main` after the `v0.2.2` tag, not yet in a release.
   `curl -fsSL -o overdraw … && chmod +x overdraw` quickstart. The Linux pair already
   serves from that path on every release; the Web durable alias becomes live with the
   release-workflow change that adds it. Docs only. (#65)
+- `AGENTS.md` records why the citation gate goes red for the wrong reason. Stage 6's
+  drift layer re-checks every rulebook cite against the code at the newest commit
+  touching `docs/RULES.md` rather than the working tree, so after moving code and
+  re-deriving the cites, every cite below the change reads `STALE` until the
+  rulebook itself is committed. The pitfall names that trigger, the discriminator
+  (the `the code cited here is now at` why-line, which the quote and shape layers
+  never print because they read the working tree), and the rule that the gate is
+  only trustworthy after the docs commit. (#69)
 
 ## [0.2.2] - 2026-12-30
 
@@ -461,7 +485,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.2...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.3
 [0.2.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.2
 [0.2.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.1
 [0.2.0]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.0
