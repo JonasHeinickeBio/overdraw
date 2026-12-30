@@ -1,0 +1,211 @@
+# Changelog
+
+All notable changes to Overdraw are documented here.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Version sections are ordered newest first. **Dates are merge dates (UTC)** — the
+date each release tag was cut at, taken from the merge commit the tag points at
+(`v0.2.0` → `e1e0995`, `v0.1.2` → `ddbf751`, `v0.1.1` → `db05b72`, `v0.1.0` → `a8bb562`).
+Each entry names the pull request that landed it; a `#NN` reference is a PR on
+the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
+
+## [Unreleased]
+
+Changes merged to `main` after the `v0.2.0` tag, not yet in a release.
+
+### Added
+
+- Machine-readable guard that fails `tools/check.sh` when the README CLI
+  reference drifts from `cli.gd` (`tests/test_readme_commands.gd`). (#44)
+- Wall-clock runtime budget on the GUT stage of `tools/check.sh`, overridable
+  via `GUT_BUDGET_SECS` (default 45 s), so slow-but-green creep is a red gate. (#45)
+- Native exported-CLI mode — running the headless agent CLI from the exported
+  binary, which Godot 4.6+ cannot do via `-s/--script` (tracked in issue #43).
+  *(in flight, not yet merged)*
+
+### Continuous integration
+
+- Release notes no longer advertise the `-s/--script` headless CLI invocation,
+  which hangs on a Godot 4.6+ exported binary. (#42)
+
+### Documentation
+
+- `AGENTS.md`: commit the generated `.uid` sidecar with any new `.gd`, the
+  exported-binary `--script` pitfall, and refreshed live suite counts. (#40)
+- Corrected the documented suite counts to the live 156 tests / 4917 asserts /
+  13 scripts. (#46)
+- `AGENTS.md` no longer hard-codes test/assert/smoke counts at all; it points at
+  the live sources (`tools/check.sh` stages 3 and 5), because each committed count
+  was already stale on arrival. (#47, superseding the count bumps of #46)
+
+## [0.2.0] - 2026-12-30
+
+Tag `v0.2.0` (`e1e0995`); PRs #28–#39 and #41. Shipped as `overdraw.x86_64` and
+`overdraw-web-v0.2.0.zip`, each with a `.sha256`, exported with the **Godot 4.8**
+release templates.
+
+The headline of this release is the engine move **4.3 → 4.8** with the test
+framework re-vendored **9.4.0 → 9.7.1** in one change (the two must move
+together), plus the game becoming **playable in the browser from a link** via
+GitHub Pages.
+
+### Added
+
+- Optional procedural UI sound cues — HIT draw tick, STAY bank, bust, and an
+  overdraw/win fanfare — synthesised in GDScript with no licensed or committed
+  audio, muted by default, with a menu **Sound** switch. (#33)
+- The retired card pile is now surfaced in CLI output and as a top-level
+  `retired` key in the `json` snapshot. (#31)
+- The Web/WASM build is published to GitHub Pages on release tags, so the game
+  is playable from a link. (#35)
+
+### Changed
+
+- Pinned engine moved from Godot **4.3-stable to 4.8-stable** (`ci.yml`,
+  `release.yml`, `project.godot` config/features, and the docs/toolchain pins). (#38)
+- Vendored GUT re-vendored from **9.4.0 to 9.7.1**, in the same change as the
+  engine bump. (#38)
+- Committed the Godot 4.8 import sidecars (`*.uid` files and rewritten `*.import`
+  keys) so a 4.8 editor run leaves the tree clean. (#38)
+
+### Fixed
+
+- The menu's **How to play** now shows the rules in the visible menu layer; it
+  previously wrote them into the hidden table layer, so the click changed nothing
+  on screen. (#36)
+- Bot turns now print the Squall `— discarded` marker for forced draws, matching
+  the human action path. (#37)
+
+### Continuous integration
+
+- The headless-Chrome web smoke now proves a synthesised click lands (pixel-diff
+  gate), not only that the page rendered. (#32)
+- The GUT check stage is gated on its own log/stderr as well as its exit code, so
+  a broken addon load can no longer ride through green. (#29)
+- The GUT check stage is additionally gated on stderr under a hang timeout, with an
+  engine-conditional allowlist. (#34)
+- The exported pack is smoked through an editor binary and the step is capped:
+  Godot demoted `--script` to editor-only in 4.6, so an exported 4.6+ binary
+  silently ignored it and hung the job. (#41)
+
+### Documentation
+
+- Tested-Godot-versions table added to `docs/BUILD.md` (4.3 → 4.8 all green). (#28)
+- Corrected stale `AGENTS.md` testing/status claims and re-captured the
+  action-prompt screenshot. (#30)
+- `docs/RULES.md` citations re-derived after the #37 and #38 file edits. (#39)
+
+## [0.1.2] - 2026-12-29
+
+Tag `v0.1.2` (`ddbf751`); PRs #25–#27. Shipped as `overdraw.x86_64` plus
+`overdraw-web-v0.1.2.zip` (each with a `.sha256`), exported with the Godot 4.3
+release templates.
+
+### Fixed
+
+- The table layer is hidden at its own root, so menu clicks land: previously the
+  outer full-screen table layer stayed visible over the menu and swallowed every
+  pick, leaving the shipped Web and windowed-desktop build unclickable. (#27)
+- During `ACTION_PENDING` the acting seat is no longer repeated in the opponents
+  row, so a hand is not drawn twice under the "Play X on:" prompt. (#27)
+
+### Continuous integration
+
+- The web build is booted in headless Chrome in the Release workflow, proving it
+  actually runs in a browser rather than only checking archive bytes. (#26)
+
+### Documentation
+
+- `docs/RULES.md` citations re-verified against the current engine, and the
+  retired-pile behaviour from #22 documented. (#25)
+
+## [0.1.1] - 2026-12-29
+
+Tag `v0.1.1` (`db05b72`); PRs #11–#16, #18, #19, #21–#24. Shipped as
+`overdraw.x86_64` plus the first browser build `overdraw-web-v0.1.1.zip` (each with
+a `.sha256`), exported with the Godot 4.3 release templates.
+
+### Added
+
+- Machine-readable JSON output in the CLI (`json [on|off]`), backed by a new
+  pure `CliReport.snapshot`. (#11)
+- Machine-readable per-game `sim` stats export (`csv` / `jsonl`). (#19)
+- Local hotseat (pass-and-play) for 2–4 human players on one device. (#18)
+- HTML5 (Web/WASM) build exported in the Release workflow, thread-free so it runs
+  on plain static hosting. (#21)
+
+### Changed
+
+- Quote-aware argument parsing in the CLI so a seat name with a space is
+  addressable, e.g. `action "Bot 2"`. (#15)
+
+### Fixed
+
+- `sim` now derives one seed base and offsets it per game, so a multi-game run no
+  longer re-seeds from the clock and produces identical deals. (#11)
+- Engine: cards that leave play are tracked in a `GameState.retired` pile, and a
+  Squall forced draw that flips an action card is now discarded and logged instead
+  of vanishing silently. (#22)
+- UI: the round table rows are stacked for real in a `VBoxContainer`; previously
+  all five rows piled into one band at the top of the window. (#23)
+
+### Continuous integration
+
+- Headless GUI smoke added to the quality gate (boot the main scene, then drive
+  the button handlers), plus a bot-seat naming guard and a `workflow_dispatch`
+  trigger. (#12)
+
+### Testing
+
+- Engine property/fuzz harness driving 186 bot-driven games per run and asserting
+  the rule invariants after every engine call. (#14)
+
+### Documentation
+
+- Complete rules reference added at `docs/RULES.md`. (#13)
+- README gameplay screenshots and a capture helper. (#16)
+- The `docs/BUILD.md` web "known gap" note made structure-agnostic. (#24)
+
+## [0.1.0] - 2026-12-29
+
+Tag `v0.1.0` (`a8bb562`); PRs #1–#10. First tagged release; shipped as a single
+`overdraw.x86_64` asset plus its `.sha256`, exported with the Godot 4.3 release
+templates (no browser build yet).
+
+### Added
+
+- Core rules engine — cards, 94-card deck, per-seat players, the game-state phase
+  machine, and the expected-value push-your-luck bots — as pure `RefCounted`
+  scripts, deterministic given names and a seed. (#2)
+- GUT test suite: deck, game-state, scoring and bot coverage (59 tests). (#3)
+- Headless interactive CLI with a one-shot `cmd` mode, plus the `./overdraw`
+  launcher script. (#4)
+- Godot GUI frontend — start menu, round table, rules panel and game log built
+  entirely in code. (#5)
+- Vendored GUT 9.4.0 test framework at `addons/gut/` (source, not a submodule). (#1)
+
+### Changed
+
+- `cmd` one-shot arguments are grouped by command arity instead of re-split at
+  every command word, so quoted and unquoted forms agree. (#8)
+
+### Continuous integration
+
+- README, `AGENTS.md`, pre-commit config, the `tools/check.sh` quality gate, and
+  the `ci.yml` workflow. (#6)
+- GitHub PR and issue templates. (#7)
+- `release.yml`: exports a Linux x86_64 build on `v*` tags and attaches it plus a
+  `sha256` to a GitHub Release. (#9)
+
+### Fixed
+
+- The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
+  filename, and checked in the smoke step). (#10)
+
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.0
+[0.1.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.2
+[0.1.1]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.1
+[0.1.0]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.1.0
