@@ -893,8 +893,8 @@ jobs:
           echo "chrome smoke: served build boots in headless Chrome, engine + Compatibility WebGL2 come up, loading overlay removed, and a synthesized mouse click moves the UI (menu -> table) while a click on empty space does not"
 
       # A phone is not a small desktop, and nothing above would notice one being
-      # broken: both browser gates drive a 1280x720 window with a mouse. Issue #51
-      # is precisely that hole — v0.1.1 booted, answered the mouse at desktop size
+      # broken: both browser gates drive a 1280x720 window with a mouse. PR #54 fixed
+      # exactly that hole — v0.1.1 booted, answered the mouse at desktop size
       # and was unusable on a handset. The two steps below read the phone contract
       # off the zip the Release actually carries, then lay the same page out in real
       # Chrome's 390x844 touch emulation.
@@ -971,7 +971,7 @@ jobs:
           REPORT = os.path.join(os.environ["RUNNER_TEMP"], "web-phone-report.txt")
           FRAMES = os.path.join(os.environ["RUNNER_TEMP"], "web-phone-frames")
           CHROME = os.environ["CHROME"]
-          # iPhone 12/13/14 in portrait: the size issue #51 was reported against.
+          # iPhone 12/13/14 in portrait: the size PR #54 verified the phone shell at.
           PHONE = (int(os.environ.get("PHONE_W", "390")), int(os.environ.get("PHONE_H", "844")))
           DESIGN = (int(os.environ.get("DESIGN_W", "1280")), int(os.environ.get("DESIGN_H", "720")))
           lines = []
@@ -1177,7 +1177,7 @@ jobs:
                            f"{start} changed {s_pct:.3f}% (want >= {START_MIN}%) and the tap on "
                            f"empty space {empty} changed {c_pct:.3f}% (want <= {CONTROL_MAX}%). "
                            "A zero next to START means touch events never reach a Control even "
-                           "though the mouse does: that is issue #51, and it is why this gate "
+                           "though the mouse does: that is the failure PR #54 fixed, and it is why this gate "
                            f"is not the desktop gate. TARGET above says where it pointed, frames "
                            f"in {FRAMES} say what it hit.")
               print(f"phone tap proof: empty-space {c_pct:.3f}% (ceiling {CONTROL_MAX}%), "
