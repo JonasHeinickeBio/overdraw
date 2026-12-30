@@ -2,10 +2,10 @@ extends GutTest
 ## Tests that every seat's Squall prints the ' — discarded' marker identically.
 ##
 ## PR #31 added the marker to the human `action` handler's squall loop only, so a
-## bot-driven Squall (the `auto`/`autoall` path, cli.gd `_bot_action`) still
+## bot-driven Squall (the `auto`/`autoall` path, cli_session.gd `_bot_action`) still
 ## printed the bare card name — an agent parsing the transcript could not tell a
 ## discarded action from a card that landed on the row.  Both handlers now render
-## their forced draws through one shared static helper, cli.gd
+## their forced draws through one shared static helper, cli_session.gd
 ## `_squall_draw_lines(results, target_name)`, which is a pure function of the
 ## `results` array GameState.use_action_on returns.  These tests drive the REAL
 ## engine to produce that array (deck-stacked, fixed non-zero seed) and pin the
@@ -17,7 +17,7 @@ extends GutTest
 ## start_game, which would make the run non-reproducible) and stacks the deck via
 ## _stack() so the forced draws are known rather than shuffled in.
 
-const Cli := preload("res://scripts/cli/cli.gd")
+const Session := preload("res://scripts/cli/cli_session.gd")
 
 const DISCARD_MARK := " — discarded"  # em dash + 'discarded', the PR #31 contract
 
@@ -65,7 +65,7 @@ func _give(state: GameState, idx: int, cards: Array) -> PlayerState:
 
 func _bot_squall_flipping_an_anchor() -> Dictionary:
 	## Drive a bot turn: the actor draws a Squall and plays it, via the exact
-	## choose_action_target() + use_action_on() sequence cli.gd `_bot_action` runs,
+	## choose_action_target() + use_action_on() sequence cli_session.gd `_bot_action` runs,
 	## onto a victim whose first forced draw turns up an Anchor.  Returns the
 	## `use_action_on` result plus the victim name so the test can render it.
 	var state := _game(3, 96)
@@ -97,7 +97,7 @@ func test_a_flipped_action_in_a_forced_squall_draw_is_marked_discarded() -> void
 	## both the human `action` handler and the bot turn now share.
 	var bundle := _bot_squall_flipping_an_anchor()
 	var r: Dictionary = bundle["r"]
-	var lines: Array[String] = Cli._squall_draw_lines(r["results"], bundle["tname"])
+	var lines: Array[String] = Session._squall_draw_lines(r["results"], bundle["tname"])
 	assert_eq(lines.size(), 3, "three forced draws: the Anchor, then two numbers")
 	assert_eq(lines[0], "  Anchor" + DISCARD_MARK,
 		"the flipped Anchor carries the discarded marker (identical for any seat)")
@@ -120,7 +120,7 @@ func test_the_shared_helper_renders_all_four_branches_identically() -> void:
 		{"card": Card.number(7), "busted": false, "survived_parachute": false,
 			"discarded_action": false},
 	]
-	var lines: Array[String] = Cli._squall_draw_lines(results, "Bot 2")
+	var lines: Array[String] = Session._squall_draw_lines(results, "Bot 2")
 	assert_eq(lines[0], "  11 — BUST!", "the bust branch")
 	assert_eq(lines[1], "  Parachute — Parachute saves Bot 2!", "the parachute branch")
 	assert_eq(lines[2], "  Anchor" + DISCARD_MARK, "the discarded-action branch")
@@ -132,7 +132,7 @@ func test_no_marker_when_a_forced_draw_flips_nothing() -> void:
 	## pick up the marker (discarded_action is false on those entries).
 	var bundle := _bot_squall_flipping_an_anchor()
 	var r: Dictionary = bundle["r"]
-	var lines: Array[String] = Cli._squall_draw_lines(r["results"], bundle["tname"])
+	var lines: Array[String] = Session._squall_draw_lines(r["results"], bundle["tname"])
 	# lines[0] is the discarded Anchor; the two numbers after it must be bare.
 	for i in range(1, lines.size()):
 		assert_false(lines[i].ends_with(DISCARD_MARK),

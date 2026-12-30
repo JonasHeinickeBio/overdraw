@@ -193,20 +193,42 @@ jobs:
           # The shipped binary, exactly as a downloader runs it: five frames of the
           # real main scene, headless, then a clean exit.
           timeout 120 ./overdraw.x86_64 --headless --quit-after 5 </dev/null
-          # Real game logic out of the bytes that ship. This used to be
-          # `./overdraw.x86_64 --headless -s ...`, and up to 4.5 it worked: there the
-          # engine's own --help legend marks `-s, --script` as R ("available in
-          # editor builds, debug export templates and release export templates").
-          # From 4.6 it marks the option X ("only available in editor builds, and
-          # export templates compiled with disable_path_overrides=false") and official
-          # templates are not compiled that way, so an exported binary silently ignores
-          # -s, boots run/main_scene instead and never returns -- that is the hang
-          # above. `--main-pack` (also X, so: the editor binary) loads the exported
-          # pack as the project, run from a directory with no project.godot, which is
-          # the strongest spelling left: the CLI really runs out of the shipped asset.
-          timeout 120 godot --headless --main-pack "$PWD/overdraw.x86_64" \
-            -s res://scripts/cli/cli.gd -- cmd "new 1 2 42" status </dev/null | grep -q "Round 1"
-          echo "smoke: checksum verifies, exported binary boots, shipped pack plays"
+          # Real game logic, driven out of the shipped asset by the shipped asset:
+          # no engine install and no --main-pack, nothing but the file a downloader
+          # gets.  `++` starts the user-argument list (what reaches
+          # OS.get_cmdline_user_args) and each --cmd carries one command line;
+          # scripts/cli/cli_runner.gd serves them from run/main_scene, which is the
+          # only place an export can be handed commands: up to 4.5 the engine's own
+          # --help legend marked `-s, --script` as R ("available in editor builds,
+          # debug export templates and release export templates"), from 4.6 it marks
+          # it X ("only editor builds, and export templates compiled with
+          # disable_path_overrides=false") and official templates are not compiled
+          # that way -- so an exported binary silently ignores -s, boots the main
+          # scene and never returns. That is the hang in the note above this step,
+          # and the reason the CLI lives in the scene now rather than in a script.
+          #
+          # Output goes to a file rather than straight into `grep -q`: grep exits as
+          # soon as it matches, which can SIGPIPE the binary, and the transcript is
+          # the first thing worth reading when this step goes red.
+          timeout 120 ./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd status \
+            </dev/null > cli.log 2>&1
+          grep -q "Round 1" cli.log
+          # A piped session goes through the same engine, and the `>` echo is what
+          # makes it read back as a transcript.
+          printf 'new 1 2 42\nhit\nstay\n' | timeout 120 ./overdraw.x86_64 --headless ++ --cli \
+            > session.log 2>&1
+          grep -q "banks" session.log
+          grep -q "^> hit$" session.log
+          # Negative control: a command the engine does not know must fail the run
+          # loudly and non-zero, so the greps above cannot pass on a build whose
+          # CLI was silently disabled (an ignored flag is exactly what hung this step
+          # for 22 minutes on the v0.0.0-bumptest run).
+          if timeout 120 ./overdraw.x86_64 --headless ++ --cmd "new 1 2 42" --cmd not-a-command \
+               </dev/null > bogus.log 2>&1; then
+            echo "smoke: the exported CLI exited 0 on an unknown command"; exit 1
+          fi
+          grep -q "unknown command 'not-a-command'" bogus.log
+          echo "smoke: checksum verifies, exported binary boots, shipped CLI plays both ways, errors exit non-zero"
 
       # Second preset, same engine and same import cache: the browser build. The
       # export writes a folder of static files whose names come from export_path
@@ -730,14 +752,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          # The Linux notes used to advertise `./overdraw.x86_64 --headless -s
-          # res://scripts/cli/cli.gd -- cmd ...` for the agent CLI, which worked until
-          # Godot 4.5. From 4.6 an exported binary ignores -s (see the smoke step for
-          # the measured legend), so the notes now say so and give the --main-pack
-          # spelling, with docs/BUILD.md as the long version.
+          # The Linux notes advertise the CLI as a mode of the binary itself. They
+          # used to give `-s res://scripts/cli/cli.gd`, which worked until Godot 4.5:
+          # from 4.6 an exported binary ignores -s (see the smoke step for the
+          # measured legend), and for a while the notes had to point at the
+          # --main-pack workaround instead. Neither any more -- 4.6 up the CLI is
+          # served by the main scene, so the shipped asset runs it with no engine.
           notes="Linux x86_64 build, exported with the Godot ${GODOT_VERSION} release templates as one self-contained binary (game data embedded). Download, then: chmod +x overdraw.x86_64 && ./overdraw.x86_64 — or prove it runs with no display: ./overdraw.x86_64 --headless --quit-after 5. Checksum: sha256sum -c overdraw.x86_64.sha256
 
-          The headless agent CLI is not a mode of this binary any more: since Godot 4.6 an exported binary silently ignores -s/--script, so the CLI runs by handing the same file to a ${GODOT_VERSION} editor build — godot --headless --main-pack ./overdraw.x86_64 -s res://scripts/cli/cli.gd -- cmd \"new 1 2 42\" status. See docs/BUILD.md.
+          The headless agent CLI is built into this binary: ./overdraw.x86_64 --headless ++ --cmd \"new 1 2 42\" --cmd autoall, or pipe command lines to ./overdraw.x86_64 --headless ++ --cli. Same commands and same output as the in-repo ./overdraw wrapper — see the README for the command reference and docs/BUILD.md for the details.
 
           Browser build: unzip overdraw-web-$tag.zip into a folder and serve it — browsers refuse to run the wasm from file://, so e.g. cd into the folder and run python3 -m http.server, then open http://localhost:8000. Or drop the unzipped folder on any static host (GitHub Pages, itch.io): it is exported without thread support, so no COOP/COEP headers are needed. Checksum: sha256sum -c overdraw-web-$tag.zip.sha256"
           if gh release view "$tag" >/dev/null 2>&1; then
