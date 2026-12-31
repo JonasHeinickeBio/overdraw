@@ -1,11 +1,12 @@
 # Building a release binary
 
-`.github/workflows/release.yml` exports **two** builds on every `v*` tag (and on a
-manual run, which produces only the artifacts): a Linux x86_64 binary and a
-browser (HTML5/WASM) build. It installs the same Godot **4.8-stable** editor
-`ci.yml` tests against plus the matching `export_templates.tpz`, keeps the
-Linux **and Web** templates in `~/.local/share/godot/export_templates/4.8.stable/`,
-and runs `godot --headless --export-release` once per preset.
+`.github/workflows/release.yml` exports **three** builds on every `v*` tag (and on a
+manual run, which produces only the artifacts): a Linux x86_64 binary, a Windows
+x86_64 binary, and a browser (HTML5/WASM) build. It installs the same Godot
+**4.8-stable** editor `ci.yml` tests against plus the matching
+`export_templates.tpz`, keeps the Linux, Web and Windows-x86_64 templates in
+`~/.local/share/godot/export_templates/4.8.stable/`, and runs
+`godot --headless --export-release` once per preset.
 
 `export_presets.cfg` stays gitignored (the editor rewrites it with machine-local
 paths), so the workflow generates it and that heredoc is the single source of
@@ -19,15 +20,23 @@ godot --headless --editor --quit --path .   # import first: the export needs .go
 mkdir -p build && godot --headless --path . --export-release "Linux/X11" build/overdraw.x86_64
 ```
 
-**Assets:** `overdraw.x86_64` (~76 MB on 4.8, `embed_pck=true` so the game data lives in
-the binary — no separate `.pck`) and `overdraw.x86_64.sha256`. `tests/` and
-`addons/gut/` are excluded from the export.
+For the Windows preset locally, the same two `windows_release_x86_64*` template
+members have to be in `~/.local/share/godot/export_templates/<ver>.stable/` —
+either through the editor's *Export ▸ Resources…* ▸ "Manage Export Templates", or
+by unzipping them out of the tpz the way the workflow does.
 
-**Durable download URLs.** Both builds are also published under a fixed, version-free
-path — `releases/latest/download/` redirects to the newest `v*` tag, so these links
-never rot. Linux binary (which *is* the agent CLI): `overdraw.x86_64` and its
-`overdraw.x86_64.sha256`; Web (HTML5) build: `overdraw-web.zip` and
-`overdraw-web.zip.sha256`. Grab and run the binary in one line:
+**Assets:** `overdraw.x86_64` (~76 MB on 4.8, `embed_pck=true` so the game data lives in
+the binary — no separate `.pck`) and `overdraw.x86_64.sha256`; `overdraw.exe`
+(~105 MB, same embedded pack) with `overdraw.console.exe`, each with its
+`.sha256`; and the web zip, below. `tests/` and `addons/gut/` are excluded from
+every export.
+
+**Durable download URLs.** Every native build is also published under a fixed,
+version-free path — `releases/latest/download/` redirects to the newest `v*` tag, so
+these links never rot. Linux binary (which *is* the agent CLI): `overdraw.x86_64` and
+its `overdraw.x86_64.sha256`; Windows: `overdraw.exe`, `overdraw.console.exe` and
+their sidecars; Web (HTML5) build: `overdraw-web.zip` and `overdraw-web.zip.sha256`.
+Grab and run the binary in one line:
 
 ```bash
 curl -fsSL -o overdraw https://github.com/JonasHeinickeBio/overdraw/releases/latest/download/overdraw.x86_64 && chmod +x overdraw
@@ -35,6 +44,16 @@ curl -fsSL -o overdraw https://github.com/JonasHeinickeBio/overdraw/releases/lat
 
 `overdraw-web.zip` (then `unzip`) is the browser build; verify any asset with its
 `.sha256` (`sha256sum -c`).
+
+One caveat about that list, because the durable contract is only worth what its
+gate is worth: the `verify-latest-downloads` job checks the **four** names
+`overdraw.x86_64`, `overdraw.x86_64.sha256`, `overdraw-web.zip`,
+`overdraw-web.zip.sha256` on every push to `main`, and it does not yet include the
+Windows pair. It cannot — the job reads the release that is *live*, and no live
+release has ever carried an `overdraw.exe`, so adding it would have gone red on the
+merge that added it. The Windows names join that list in the release after the one
+that first ships them, which is the point at which a missing or renamed
+`overdraw.exe` becomes a broken promise worth failing a merge over.
 
 **Running it** — no repo, no Godot install; `ldd` shows only libc/libm/libpthread,
 so headless works with no display server:
@@ -84,6 +103,140 @@ A run of the exported CLI ends with the engine's own exit-time resource-leak rep
 lines are the engine's, not the CLI's, and a clean headless boot prints them too;
 `tools/check.sh` and the release smoke step filter exactly that line shape.
 
+## Windows build
+
+Third preset, same engine, same import cache, same heredoc:
+
+```bash
+mkdir -p build && godot --headless --path . --export-release "Windows Desktop" build/overdraw.exe
+```
+
+**The leg is cheap, and the job's own log is the receipt.** `export_templates.tpz`
+for 4.8-stable is **1,351,038,273 bytes** and already contains every platform, so
+Windows costs no extra download: the job was paying for all 1.35 GB before this change
+existed, to extract the Linux and Web members and throw the rest away. Only two of the
+twelve `windows_*` members are extracted — `windows_release_x86_64.exe` (104,544,768
+bytes on disk, 37,350,836 of them inside the tpz) and
+`windows_release_x86_64_console.exe` (193,225) — and the step that fetches the archive
+and unpacks Linux + Web + Windows + `version.txt` prints its own numbers — 13 s for the
+step, **5 s** of it the unzip, 746,361,651 bytes of templates installed for the three
+platforms. Measured in the dispatch run of 2026-12-30 that shipped this shape, step
+windows from the job log:
+
+| Step | Time |
+| --- | --- |
+| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 13 s |
+| Export Linux/X11 | 3 s |
+| **Export Windows Desktop** | **3 s** |
+| **Verify Windows export** (PE + pack, against the Linux binary) | <1 s |
+| **Smoke test Windows build (wine)** — 25 s apt, 7 s prefix, boot, CLI session | **33 s** |
+| Upload Windows artifact | 4 s |
+| The whole `export` job: three builds, the wine run, five browser gates, uploads, notes dry pass | **116 s** |
+
+For comparison, the same job's two-platform self on the `v0.2.4` tag took **89 s**,
+against a `timeout-minutes: 30` ceiling. Almost all of the added twenty-seven seconds is
+`apt` fetching wine, which buys the runtime proof below; the variance there is wide
+(25 s in this run, 32 s in the one before it, 57 s in the run that first measured it, on
+a 199 MB package set) and it is the only part of the leg that is not seconds. There is no cache in front of the tpz or
+the templates, because the tpz is fetched whole on every run anyway and this workflow
+configures no runner-side cache for it.
+
+Cross-exporting from Linux needs no Windows toolchain: the templates are prebuilt,
+`embed_pck` appends the pack to a copy of the template, and the version resource and
+icon are rewritten in-process by the exporter. No mingw, no signing, and the export
+itself needs no wine either — wine shows up only once the bytes exist.
+
+**Two files, because one exe is not enough.** `overdraw.exe` is a GUI-subsystem
+executable — that is what the official release template is — so a terminal that runs it
+gets a game window and **no stdout**. This project's shipped native binary is also its
+agent CLI, and `debug/export_console_wrapper=2` is what makes the export copy the
+template's console-subsystem stub out next to it as `overdraw.console.exe` (Godot
+inserts `.console` before the extension; the name is derived, not configurable). On
+Windows, run **`overdraw.console.exe`** for CLI work (`overdraw.console.exe --headless
+++ --cmd "new 1 2 42" --cmd status`) and either one for the game. The stub is 90,313
+bytes after its own resources are rewritten; it launches the game, it does not contain
+it.
+
+**Unsigned, and that is a fact, not an oversight.** `codesign/enable=false`: there is
+no Authenticode certificate in this pipeline, so Windows will show a SmartScreen
+warning on first run. Code signing needs a key and a timestamp authority, which is a
+purchase decision, not a workflow step.
+
+### What CI proves about the Windows binary
+
+Two gates, in this order. `Verify Windows export` proves the bytes:
+
+| Check | Why it is worth anything |
+| --- | --- |
+| PE32+ header, machine `0x8664`, subsystem 2 (GUI) for `overdraw.exe` and 3 (console) for `overdraw.console.exe` | the file is what its name claims, and the console stub really is the terminal one |
+| the embedded pack's own trailer (`u64 pack size` + `GDPC`) agrees with the file length | the pack is where the exporter says it is |
+| every entry's bytes hash to the md5 its directory records | the payload is intact, not just the table describing it |
+| no entry points outside the file | the pack cannot reference data that is not shipped |
+| the pack's file table — paths, sizes, md5s — is **identical to the Linux binary's**, and contains `project.binary`, `scenes/main.tscn.remap`, `scripts/cli/cli.gdc`, `scripts/cli/cli_runner.gdc` | the game inside the `.exe` is the same game the Linux smoke step booted and played seconds earlier, in the same job |
+
+Measured in that run: 34 pack entries carrying **113,617 bytes** of game data, identical
+on both sides. The pack block is 116,308 bytes in `overdraw.exe` against 116,300 in the
+Linux binary — the 8-byte difference is the pack's own directory alignment, not
+content, which is why the gate compares file tables entry by entry instead of comparing
+block sizes. The executable is **104,556,128 bytes** against the template's 104,544,768:
+the pack is appended and the PE resources are rewritten in place, so a size
+diff against the template says nothing about what shipped.
+
+Then `Smoke test Windows build (wine)` **runs it** — installs wine64 into the job when
+the image has none, boots the export, plays the same CLI session out of it, and prints
+what it did (verbatim from the green dispatch of the shipped shape, 2026-12-30):
+
+```
+windows smoke: installed wine64 via apt in 25s
+windows smoke: launcher /usr/bin/wine64 (wine-10.0 (Ubuntu 10.0~repack-12ubuntu1))
+windows smoke: wine prefix ready in 7s
+windows smoke: booted in 1s
+windows smoke: CLI session played in 0s. Linux and Windows 'Round 1' lines, same seed:
+  --- Round 1 | phase: TURN | deck: 91 left ---
+  --- Round 1 | phase: TURN | deck: 91 left ---
+windows smoke: overdraw.exe boots and plays a fixed-seed game under wine
+```
+
+Same exported binary, same `--headless` session the Linux smoke plays a few steps
+earlier, same fixed seed — and the two round lines above are the two logs greps out of
+`cli.log` and `win-cli.log`, printed next to each other because a divergence in the
+*game*, not just in the exit code, is the thing worth seeing. They are identical. The
+step is fatal from the moment a launcher exists: no engine banner, no round line, or a
+non-zero exit fails the release. Godot's exit-time RID/ObjectDB leak report appears in
+the wine log too (the same known baseline the Linux smoke filters, documented above)
+and is not what this gate reads.
+
+The measurement run that justified the gate printed, before any of it was a check:
+`overdraw.exe --headless --quit-after 5 -> 0s (rc=0)` with
+`banner: Godot Engine v4.8.stable.official.6b1d9928d`, and a CLI session of `0s (rc=0)`
+carrying one `Round 1` line.
+
+Two measured details worth knowing before changing that step. The runner image has
+**neither** `wine` **nor** `wine64` (`command -v` finds nothing before the install), and
+apt's `wine64` package installs `/usr/bin/wine64` while leaving plain `wine` to the
+`wine` metapackage, which wants `wine32` and an i386 architecture the image does not
+enable — so the step resolves `command -v wine || command -v wine64`, and a version of
+this gate that looked only for `wine` would have printed "unproven" on a runner that
+could run the asset. And the install is the whole cost: 25–57 s of apt, 7–9 s of prefix,
+under a second per run. The prefix is ~1.2 GB on disk, ephemeral on a hosted runner and
+nothing else.
+
+The install is the only part that is allowed to be non-fatal: if the mirror is down, the
+structural gate has already passed, so a failed `apt` prints a warning annotation and the
+release ships with the runtime unproven *that time*. Everything after a launcher exists
+is fatal.
+
+### What CI does not prove about it
+
+wine is not Windows. `--headless` runs Godot's dummy renderer, exactly as it does on
+Linux, so the boot-and-play gate proves the executable loads, the engine starts, the
+pack opens, and the rules engine plays a game through the CLI — it does not prove the
+windowed path on a real desktop driver, shell behaviour, or anything about SmartScreen
+and antivirus. The first human run of `overdraw.exe` on real Windows is still an
+observation nobody has reported. What changed is where the uncertainty sits: the bytes
+are proven, the binary is proven to execute a game session, and what remains unproven
+is the part of Windows that wine does not implement.
+
 ## Web (HTML5) build
 
 Same presets file, second preset:
@@ -114,9 +267,10 @@ cd export/web && python3 -m http.server 8000     # then open http://localhost:80
 
 **The CLI is not in the web build, and cannot be.** A browser page gets no command
 line and no stdin, so there is nothing for `scripts/cli/cli_runner.gd` to read;
-`++ --cmd` is a native-export feature (Linux, Windows, macOS). The rules engine
-underneath it is the same one the web game plays, so a driver that needs the CLI
-against a browser build should drive the UI instead.
+`++ --cmd` is a native-export feature (Linux, Windows, macOS). On Windows it needs
+the console stub — see `overdraw.console.exe` in the Windows section above. The rules
+engine underneath it is the same one the web game plays, so a driver that needs the
+CLI against a browser build should drive the UI instead.
 
 Any plain static host works (GitHub Pages, itch.io, `python3 -m http.server`).
 
@@ -314,6 +468,33 @@ does: no COOP/COEP headers, because the build is the thread-free variant. Pages
 answers `content-type: application/wasm` for `index.wasm`, which is what
 `WebAssembly.compileStreaming` requires.
 
+## Release notes come from the changelog
+
+The body of a GitHub Release is generated, not typed. `Fill release notes from the
+changelog` takes the section for the tag being built — `## [X.Y.Z]` up to the next
+`## [` heading (or up to the `[X.Y.Z]: url` reference lines the file ends with),
+trailing blank lines trimmed — out of the `CHANGELOG.md` **in that tag's own
+checkout**, fronts it with the durable download URLs, and sets it with
+`gh release edit --notes-file`. The per-asset "what is this file, how do I run it"
+text stays, as the footer of that body and as the fallback: `Attach to GitHub
+Release` creates the release with it, so if the extraction finds nothing the release
+keeps a body that is accurate rather than one that is specific and wrong. That
+failure is a `::warning::` annotation and a green job, deliberately — the assets are
+already uploaded by then, and a release with stale prose beats a red pipeline over a
+heading that moved.
+
+Two things fall out of this shape and are worth knowing before editing either file:
+
+- **Cutting the release section is what writes the release notes.** A tag whose
+  `CHANGELOG.md` has the change only under `## [Unreleased]` gets an
+  `[X.Y.Z]`-shaped body saying nothing, so the version section has to exist in the
+  tagged commit — which it does, because the tag is cut on the commit that writes it.
+- **The extraction is gated where there is nothing to gate.** On `workflow_dispatch`
+  there is no release to edit, so the same awk runs over `main`'s changelog as a dry
+  pass whose output is printed and whose failure is fatal. That is the only way to
+  test a tag-only step on a branch, and it is what proves the extractor on a PR
+  before the PR can merge.
+
 ## Tested Godot versions
 
 Engine-compatibility spike, 2026-12-29, against `main` at `ddbf751`. Each row is a
@@ -383,4 +564,8 @@ Now covered by v0.2.0 (was out of scope for the spike): the 4.8 export templates
 the whole release pipeline — the Linux binary and the Web/WASM build export on 4.8,
 the headless-Chrome boot plus the synthesized-click gate pass (the engine-banner grep
 derives from `GODOT_VERSION`, so it needed no code change), and Pages redeploys to
-the new build. Still not covered: the Windows/macOS editors.
+the new build. Also now covered, and by the release job rather than by a spike: the
+Windows x86_64 export, which the release job now also runs under wine (see the Windows
+build section). Still not covered: macOS exports, and the windowed path of the Windows
+one — the pipeline proves the bytes and proves a headless game session, not the first
+click of a real desktop driver.
