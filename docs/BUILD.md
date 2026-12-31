@@ -124,19 +124,19 @@ dispatch run of 2026-12-30, step windows from the job log:
 
 | Step | Time |
 | --- | --- |
-| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 7 s |
-| Export Linux/X11 | 2 s |
-| **Export Windows Desktop** | **2 s** |
+| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip, 5 s of it unzip) | 13 s |
+| Export Linux/X11 | 3 s |
+| **Export Windows Desktop** | **3 s** |
 | **Verify Windows export** (PE + pack, against the Linux binary) | <1 s |
-| **Smoke test Windows build (wine)** — 32 s apt, 8 s prefix, boot, CLI session | **41 s** |
-| Upload Windows artifact | 3 s |
-| The whole `export` job: three builds, the wine run, five browser gates, uploads, notes dry pass | **108 s** |
+| **Smoke test Windows build (wine)** — 25 s apt, 7 s prefix, boot, CLI session | **33 s** |
+| Upload Windows artifact | 4 s |
+| The whole `export` job: three builds, the wine run, five browser gates, uploads, notes dry pass | **116 s** |
 
 For comparison, the same job's two-platform self on the `v0.2.4` tag took **89 s**,
-against a `timeout-minutes: 30` ceiling. Almost all of the added nineteen seconds is
-`apt` fetching wine, which buys the runtime proof below; measured variance there is
-wide (32 s in this run, 57 s in the run before it, on a 199 MB package set) and it is
-the only part of the leg that is not seconds. There is no cache in front of the tpz or
+against a `timeout-minutes: 30` ceiling. Almost all of the added twenty-seven seconds is
+`apt` fetching wine, which buys the runtime proof below; the variance there is wide
+(25 s in this run, 32 s in the one before it, 57 s in the run that first measured it, on
+a 199 MB package set) and it is the only part of the leg that is not seconds. There is no cache in front of the tpz or
 the templates, because the tpz is fetched whole on every run anyway and this workflow
 configures no runner-side cache for it.
 
@@ -183,14 +183,14 @@ diff against the template says nothing about what shipped.
 
 Then `Smoke test Windows build (wine)` **runs it** — installs wine64 into the job when
 the image has none, boots the export, plays the same CLI session out of it, and prints
-what it did (verbatim from the green gate run, 2026-12-30):
+what it did (verbatim from the green dispatch of the shipped shape, 2026-12-30):
 
 ```
-windows smoke: installed wine64 via apt in 32s
+windows smoke: installed wine64 via apt in 25s
 windows smoke: launcher /usr/bin/wine64 (wine-10.0 (Ubuntu 10.0~repack-12ubuntu1))
-windows smoke: wine prefix ready in 8s
-windows smoke: booted in 0s
-windows smoke: CLI session played in 1s. Linux and Windows 'Round 1' lines, same seed:
+windows smoke: wine prefix ready in 7s
+windows smoke: booted in 1s
+windows smoke: CLI session played in 0s. Linux and Windows 'Round 1' lines, same seed:
   --- Round 1 | phase: TURN | deck: 91 left ---
   --- Round 1 | phase: TURN | deck: 91 left ---
 windows smoke: overdraw.exe boots and plays a fixed-seed game under wine
@@ -216,7 +216,7 @@ apt's `wine64` package installs `/usr/bin/wine64` while leaving plain `wine` to 
 `wine` metapackage, which wants `wine32` and an i386 architecture the image does not
 enable — so the step resolves `command -v wine || command -v wine64`, and a version of
 this gate that looked only for `wine` would have printed "unproven" on a runner that
-could run the asset. And the install is the whole cost: 32–57 s of apt, ~9 s of prefix,
+could run the asset. And the install is the whole cost: 25–57 s of apt, 7–9 s of prefix,
 under a second per run. The prefix is ~1.2 GB on disk, ephemeral on a hosted runner and
 nothing else.
 

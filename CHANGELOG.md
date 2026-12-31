@@ -32,8 +32,8 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
   directory records, and the whole file table compared against the Linux binary this
   same job just booted and played — 34 entries, identical sizes and md5s, so the
   game inside the `.exe` is provably the game the Linux smoke ran. Then the job runs
-  it: `Smoke test Windows build (wine)` installs wine64 when the image has none (32–57
-  s of apt, ~9 s for the prefix, measured on ubuntu-latest — which ships neither `wine`
+  it: `Smoke test Windows build (wine)` installs wine64 when the image has none (25–57
+  s of apt, 7–9 s for the prefix, measured on ubuntu-latest — which ships neither `wine`
   nor `wine64`, and where apt's `wine64` package installs only the former), boots the
   export, plays the same fixed-seed CLI session, and prints both platforms' round lines
   side by side; they are byte-identical. The step is fatal once a launcher exists, and
