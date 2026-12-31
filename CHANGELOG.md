@@ -17,6 +17,25 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
 
 ### Added
 
+- `sim` can name its seats instead of counting them. The second slot now takes a
+  letters word as well as an integer — `sim 300 rrbc 7` runs reckless, reckless,
+  balanced and cautious as seats 0-3 — so a profile multiset that the fixed
+  reckless/balanced/cautious rotation cannot lay out (two reckless at one table, or
+  no cautious at all) is one command rather than a shell loop over `profile`
+  overrides. The seat count is the word's length and hits the same 2-8 guard, so a
+  lone `r` is refused for being one seat, not for being a word. A letters batch says
+  what it ran in its own report (`4 bots (rrbc)`), and a word that is not a profile
+  spelling (`rbx`) is refused by `sim` with one usage line naming both forms rather
+  than by the splitter, which would otherwise play a default three-bot table and
+  then report an unknown command. (#77)
+- `matchup` takes the per-game export tail `sim` always had, and a longer run. A
+  trailing `csv` or `jsonl` prints one machine-readable line per game after the
+  head-to-head report, so a 600-game comparison is a plottable distribution and not
+  three reports of prose; `--runs` in front of the count raises the per-command
+  ceiling from 200 games to at most 2000. The count stays the positional argument —
+  the flag lifts a guard instead of adding a second number — and a positional count
+  over 200 is refused with the flag named, since the range in the usage line no
+  longer says what to do with the number typed. (#77)
 - The release ships a Windows build. `.github/workflows/release.yml` now exports a
   third preset — `Windows Desktop`, x86_64, `embed_pck=true` — and attaches
   `overdraw.exe` plus `overdraw.console.exe`, each with its `.sha256`, next to the
@@ -43,6 +62,14 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
 
 ### Changed
 
+- Every exported game row names who ran it. The `csv` table gained a trailing
+  `profiles` column and the `jsonl` object a `profiles` key: one `r`/`b`/`c` letter
+  per seat, the rotation an integer seat count played (`rbc` for three bots), the
+  table a letters batch was given, the two sides for `matchup`. It is always present
+  and always one letter per seat, so a reader of a stats file does not have to know
+  which form of the command wrote it — and for `matchup` it is the only field that
+  turns a `winner` index back into a side, because the sides change seats every
+  game. Rows written before this change lack the field; anything new reads it. (#77)
 - Release notes are now the changelog. The GitHub Release body used to be a constant
   written in the workflow: every tag shipped the same "how to run the assets" text
   and nothing about what had changed. A new `Fill release notes from the changelog`
@@ -57,6 +84,16 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
 
 ### Documentation
 
+- The README's export section became the schema it publishes: a table of every `csv`
+  column and `jsonl` key with what each means, then four fenced blocks holding five
+  sample commands, each block written by running the command printed above it (so
+  re-typing the label reproduces the block, which is the only promise a reader can
+  check). `docs/RULES.md` gains §11.3
+  for the `sim` seats slot — why the letters word replaces the count instead of
+  joining it, why the splitter stays wider than the parser there, and why `profiles`
+  is uniform across both commands — and §11.2 now describes `--runs` and the export
+  tail. Every `file:line` cite in the rulebook was re-derived by content against the
+  file the same PR changed (69 moved, 8 re-pointed by hand). (#77)
 - Re-captured all five README screenshots from the current build, so the set shares one
   render environment. The capture box no longer renders the way it did when the set was
   shot, and refreshing only the frames that show new work would leave the README mixing

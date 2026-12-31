@@ -105,8 +105,11 @@ func test_numeric_commands_stop_at_any_command_word() -> void:
 	assert_eq(_split(["new", "1", "2", "status"]), ["new 1 2", "status"],
 		"new fills its slots from left to right, then hands over")
 	assert_eq(_split(["sim", "3", "hit"]), ["sim 3", "hit"])
-	assert_eq(_split(["sim", "3", "games"]), ["sim 3", "games"],
+	assert_eq(_split(["new", "1", "games"]), ["new 1", "games"],
 		"a word that cannot be an int is not an argument either")
+	assert_eq(_split(["sim", "3", "games"]), ["sim 3 games"],
+		"except in `sim`'s profile-slot, where a short word is a profile attempt for "
+		+ "the command to refuse with one usage error")
 
 
 func test_zero_arity_commands_never_swallow_a_word() -> void:
@@ -225,6 +228,52 @@ func test_sim_export_slot_does_not_swallow_the_next_command() -> void:
 		["sim 3 3 7 csv", "status"])
 	assert_eq(_split(["sim", "3", "hit"]), ["sim 3", "hit"],
 		"unchanged: a command word is not an export format")
+
+
+# ---------------------------------------------------------------- sim profile-slot
+
+func test_sim_takes_a_profile_letters_token_in_its_seats_slot() -> void:
+	## `sim` names its seats by profile in the same slot that takes the seat count,
+	## so an unquoted `cmd sim 300 rrbc 7 csv` is one command.  No command word is
+	## spelled only of PROFILE_LETTERS characters, which is what makes a letters
+	## token safe to group without knowing which slot it landed in.
+	assert_eq(_split(["sim", "300", "rrbc", "7", "csv"]), ["sim 300 rrbc 7 csv"])
+	assert_eq(_split(["sim", "3", "rb", "7"]), ["sim 3 rb 7"])
+	assert_eq(_split(["sim 12 rbc 7"]), ["sim 12 rbc 7"],
+		"a quoted whole line groups the same way")
+	assert_eq(_split(["sim", "3", "rbcr", "7", "status"]), ["sim 3 rbcr 7", "status"],
+		"the slots still run out: a command word after them starts the next command")
+
+
+func test_a_bad_profile_token_belongs_to_sim_and_not_to_a_new_command() -> void:
+	## `rbx` names no profile, but grouping it with `sim` is what lets the command
+	## refuse the whole line with one usage error; left to the splitter it would play
+	## a default three-bot game and then report an unknown command, two answers when
+	## the reader typed one command.
+	assert_eq(_split(["sim", "3", "rbx", "7"]), ["sim 3 rbx 7"])
+	assert_eq(_split(["sim", "3", "turbo"]), ["sim 3 turbo"],
+		"a profile word spelled out is a profile-slot typo, not a command")
+	assert_eq(_split(["sim", "3", "hit"]), ["sim 3", "hit"],
+		"a real command word is still never swallowed")
+	assert_eq(_split(["sim", "3", "rbcr", "7", "csv", "status"]),
+		["sim 3 rbcr 7 csv", "status"], "and a filled command still chains")
+
+
+# ---------------------------------------------------------------- matchup flag + tail
+
+func test_matchup_takes_the_runs_flag_and_the_export_word() -> void:
+	## `--runs` sits in front of the count and `csv`/`jsonl` trails it, so six words
+	## belong to the command (see ARG_MAX); the seventh, if it is a command word, is
+	## the next command.
+	assert_eq(_split(["matchup", "reckless", "cautious", "--runs", "600", "42", "csv"]),
+		["matchup reckless cautious --runs 600 42 csv"])
+	assert_eq(_split(["matchup", "balanced", "reckless", "3", "42", "jsonl"]),
+		["matchup balanced reckless 3 42 jsonl"], "the export tail without the flag")
+	assert_eq(_split(["matchup", "reckless", "cautious", "3", "42", "status"]),
+		["matchup reckless cautious 3 42", "status"],
+		"unchanged: the words still run out at a command word")
+	assert_eq(_split(["matchup", "reckless", "cautious", "3", "42", "csv", "status"]),
+		["matchup reckless cautious 3 42 csv", "status"])
 
 
 # ---------------------------------------------------------------- invariants

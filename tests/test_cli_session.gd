@@ -131,7 +131,7 @@ func test_sim_reports_and_exports_in_one_block() -> void:
 	assert_true(String(lines[0]).begins_with("sim: 3 games (3 completed), 3 bots"),
 			"summary leads the block: %s" % out)
 	assert_true(String(lines[1]).begins_with("  Bot 1: "), "wins per bot next: %s" % lines[1])
-	assert_eq(String(lines[4]), "seed,winner,rounds,score_0,score_1,score_2",
+	assert_eq(String(lines[4]), "seed,winner,rounds,score_0,score_1,score_2,profiles",
 			"the csv header follows the tally: %s" % lines[4])
 	assert_true(String(lines[5]).begins_with("7,"),
 			"rows are seeded base, base+1, base+2 (got %s)" % lines[5])

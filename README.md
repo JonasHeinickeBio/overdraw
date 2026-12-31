@@ -190,10 +190,12 @@ both front ends.
 > `"new 1 2 42" "status"` and `new 1 2 42 status` run the same two commands.
 > The words after it are grouped by each command's arguments — `action` takes a
 > target (so `action drop` is one command), the number-taking commands accept
-> only numbers, `json` only `on`/`off` and `matchup` only its three profile words
-> (so a bare `json` never swallows the command after it). Each `cmd` invocation is its own process, so a game never
-> carries over between them; use the piped stdin form for a multi-command
-> session.
+> only numbers (`sim` also takes a profile-slot word like `rbcr`, and a word it
+> cannot use there is refused by `sim` itself), `json` only `on`/`off` and
+> `matchup` its three profile words plus `csv`, `jsonl` and `--runs` (so a bare
+> `json` never swallows the command after it). Each `cmd` invocation is its own
+> process, so a game never carries over between them; use the piped stdin form
+> for a multi-command session.
 >
 > Inside a command line, `"quotes"` group the words between them into a single
 > argument, which is how you reach a seat whose name contains a space:
@@ -215,8 +217,8 @@ both front ends.
 | `auto` | | Hand the table to the bots: bot seats play themselves until a human seat is up or the round ends (then `next` resumes). |
 | `autoall` | | Bot-play everything, your seats included, rounds advancing automatically, until a winner. |
 | `profile <seat> <profile>` | | Play the bot in seat `seat` (its index, or its exact name — quote it: `profile "Bot 2" cautious`) with the given profile — `reckless`, `balanced` or `cautious` — instead of the rotation `new` assigns, from that seat's next decision. Bot seats only; the override belongs to the game, so the next `new` drops it. |
-| `matchup <profileA> <profileB> <games> [seed]` | | Play `games` two-player bot-only games (1–200) with profileA against profileB and report the head-to-head: wins per side (A and B name the order you typed them, not the seat), unfinished games, average rounds, average points per player and the seed used. The two profiles take the dealer seat on alternate games, so the first-to-act edge cancels out. Games are seeded `seed`, `seed+1`, … so a positive seed replays the report (`0` or omitted runs on the clock; a negative seed is refused because it would cross that `0`). |
-| `sim <games> <bots> [seed] [csv\|jsonl]` | | Play `games` bot-only games (1–10000, 2–8 bots) and report average rounds, average score and wins per bot. The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the summary. Games are seeded `seed`, `seed+1`, … so a positive seed replays the batch (`0` or omitted runs on the clock; a negative seed is refused). |
+| `matchup <profileA> <profileB> [--runs] <games> [seed] [csv\|jsonl]` | | Play `games` two-player bot-only games with profileA against profileB and report the head-to-head: wins per side (A and B name the order you typed them, not the seat), unfinished games, average rounds, average points per player and the seed used. `games` is 1–200 games per command by default (raised with `--runs`, max 2000, for a longer measurement than three reports). The two profiles take the dealer seat on alternate games, so the first-to-act edge cancels out. Games are seeded `seed`, `seed+1`, … so a positive seed replays the report (`0` or omitted runs on the clock; a negative seed is refused because it would cross that `0`). The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the report. |
+| `sim <games> <bots\|rbc> [seed] [csv\|jsonl]` | | Play `games` bot-only games (1–10000) and report average rounds, average score and wins per bot. The second slot is either a seat count (2–8 — the seats then run the reckless/balanced/cautious rotation) or one letter per seat, so `rbcr` is four seats: reckless, balanced, cautious, reckless. A letters batch names the composition in its report (`4 bots (rbcr)`). The optional trailing `csv` or `jsonl` also prints one machine-readable line per game (see [Per-game stats export](#per-game-stats-export)), after the summary. Games are seeded `seed`, `seed+1`, … so a positive seed replays the batch (`0` or omitted runs on the clock; a negative seed is refused). |
 | `log [n]` | | Print the last `n` engine log lines (default 15, the engine keeps the last 500). |
 | `json [on\|off]` | | Toggle machine-readable output. With it on, every game command also prints one compact JSON object — `{"cmd", "ok", "error", "state"}` — on its own line, after its human output. Bare `json` flips it; off by default. |
 | `help` | | The command list. |
@@ -301,14 +303,32 @@ On stdout the whole object is one line. `state` is `null` before the first `new`
 
 ### Per-game stats export
 
-`sim` is for balance tuning and CI trend tracking, so its summary can be
-followed by machine-readable rows.  `sim <games> <bots> [seed] csv` prints a
-`seed,winner,rounds,score_*` table and `... jsonl` prints one JSON object per
-game, in both cases **after** the usual human summary (which is always printed).
-`winner` is the 0-based seat index (`-1` if a game did not reach a winner) and
-`seed` is that game's own seed (`seed`, `seed+1`, … — one per game).  jsonl
-objects add per-seat `busts` and `overdraws` counts across the game.  Nothing is
-emitted without the flag, so existing output is unchanged.
+`sim` is for balance tuning and CI trend tracking, so its summary can be followed
+by machine-readable rows, and `matchup` takes the same tail.  A trailing `csv`
+prints a `seed,winner,rounds,score_*` table and a trailing `jsonl` prints one JSON
+object per game, in both cases **after** the usual human summary (which is always
+printed).  Nothing is emitted without the word, and every game in a run is seeded
+off one base, so a positive seed makes the rows byte-identical between runs.
+
+Both commands write the same schema — `sim` with one column per seat, `matchup`
+with two:
+
+| csv column | jsonl key | meaning |
+|------------|-----------|---------|
+| `seed` | `seed` | that game's own seed (`seed`, `seed+1`, … — one per game) |
+| `winner` | `winner` | the winning seat's 0-based index, `-1` if no game-over was reached |
+| `rounds` | `rounds` | rounds that game played |
+| `score_<n>` | `scores[n]` | seat `n`'s final total; csv has one column per seat, jsonl one array |
+| — | `busts[n]` | per seat: how many rounds it busted in |
+| — | `overdraws[n]` | per seat: how many rounds it banked after an Overdraw |
+| `profiles` | `profiles` | which profile ran each seat, one letter per seat — `r` reckless, `b` balanced, `c` cautious |
+
+`profiles` is always there and always one letter per seat, so a reader never has to
+guess what `winner: 2` meant: an integer seat count records the rotation it played
+(`rbc` for three bots), a `sim` letters batch records the table it was given, and
+`matchup` records the two sides — which swap every game, so it is the only field
+that says who was where.  jsonl keys come out in alphabetical order (that is what
+the serializer does), which is why `busts` leads the line.
 
 ```bash
 $ ./overdraw cmd sim 3 3 7 csv
@@ -316,13 +336,51 @@ sim: 3 games (3 completed), 3 bots — avg 9.7 rounds, avg 194 pts/player
   Bot 1: 0 wins
   Bot 2: 0 wins
   Bot 3: 3 wins
-seed,winner,rounds,score_0,score_1,score_2
-7,2,9,200,136,207
-8,2,11,205,201,215
-9,2,9,200,174,209
+seed,winner,rounds,score_0,score_1,score_2,profiles
+7,2,9,200,136,207,rbc
+8,2,11,205,201,215,rbc
+9,2,9,200,174,209,rbc
 
 $ ./overdraw cmd sim 3 3 7 jsonl | tail -1   # the object for the 3rd game
-{"busts":[2,3,1],"overdraws":[0,0,0],"rounds":9,"scores":[200,174,209],"seed":9,"winner":2}
+{"busts":[2,3,1],"overdraws":[0,0,0],"profiles":"rbc","rounds":9,"scores":[200,174,209],"seed":9,"winner":2}
+```
+
+A batch that names its seats by profile — `rrbc` below, four seats and two of them
+reckless — exports the same shape with one more score column, and says so in its own
+summary:
+
+```bash
+$ ./overdraw cmd sim 2 rrbc 7 csv
+sim: 2 games (2 completed), 4 bots (rrbc) — avg 6.5 rounds, avg 153 pts/player
+  Bot 1: 0 wins
+  Bot 2: 0 wins
+  Bot 3: 2 wins
+  Bot 4: 0 wins
+seed,winner,rounds,score_0,score_1,score_2,score_3,profiles
+7,2,8,143,197,207,167,rrbc
+8,2,5,104,128,200,76,rrbc
+```
+
+`matchup` writes the two-seat version, where the alternating `profiles` column is
+what makes a long head-to-head plottable per side:
+
+```bash
+$ ./overdraw cmd matchup reckless cautious 5 401 csv
+matchup: 5 games (5 completed), A=reckless vs B=cautious — avg 9.8 rounds, avg 181 pts/player
+  A (reckless): 2 wins
+  B (cautious): 3 wins
+  drawn/unfinished: 0
+  seat swap: A dealt 3 games, B dealt 2 (odd games flip the sides)
+  seed: 401
+seed,winner,rounds,score_0,score_1,profiles
+401,1,9,153,200,rc
+402,1,8,150,207,cr
+403,1,11,143,205,rc
+404,1,10,155,207,cr
+405,1,11,182,209,rc
+
+$ ./overdraw cmd matchup reckless cautious 5 401 jsonl | tail -1   # the last game
+{"busts":[5,2],"overdraws":[0,0],"profiles":"rc","rounds":11,"scores":[182,209],"seed":405,"winner":1}
 ```
 
 ---

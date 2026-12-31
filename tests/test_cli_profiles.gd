@@ -1,6 +1,7 @@
 extends GutTest
 ## Tests for the two per-seat bot-profile commands: `profile <seat> <profile>` and
-## `matchup <profileA> <profileB> <games> [seed]`.
+## `matchup <profileA> <profileB> [--runs] <games> [seed] [csv|jsonl]`, plus the
+## profile-slot of `sim <games> <bots|rbc> [seed] [csv|jsonl]`.
 ##
 ## `profile` is the interactive half of the same feature `matchup` measures: the
 ## engine already had profiles (`Bot.from_profile`, `bot.gd:27-30`), but the CLI
@@ -24,12 +25,14 @@ extends GutTest
 ## is refused because the run counts up through it — see
 ## `test_a_seed_that_would_cross_zero_is_refused`), and the matchup runs are 2-4
 ## games: the report itself is what is asserted, not the balance of the profiles, so
-## a small n is both enough and cheap.
+## a small n is both enough and cheap.  One test plays 201 games, because proving the
+## `--runs` ceiling means playing past the old one; it costs about two seconds.
 
 const Session := preload("res://scripts/cli/cli_session.gd")
 
 const SEED := 42
 const USAGE := "usage: matchup <profileA> <profileB> <games 1-200> [seed 0 or positive]"
+const SIM_USAGE := "usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]"
 
 
 # ---------------------------------------------------------------- helpers
@@ -243,13 +246,37 @@ func test_matchup_hands_the_dealer_seat_over_every_other_game() -> void:
 
 func test_matchup_guards_its_bounds_like_sim_guards_its_own() -> void:
 	## 1..200 games, and a slot that is not a profile is a usage error too.  Each
-	## line gets its own session, because a `_fail` marks the session failed.
-	for line in ["matchup reckless cautious 0 42", "matchup reckless cautious 201 42",
-			"matchup reckless cautious", "matchup turbo cautious 3 42",
-			"matchup reckless 3 42"]:
+	## line gets its own session, because a `_fail` marks the session failed.  A
+	## count above 200 is not in this list: it gets the same line *plus* the name of
+	## the flag that raises the ceiling, so it is `test_the_games_ceiling...`.
+	for line in ["matchup reckless cautious 0 42", "matchup reckless cautious",
+			"matchup turbo cautious 3 42", "matchup reckless 3 42",
+			"matchup reckless cautious --runs", "matchup reckless cautious --runs x",
+			"matchup reckless cautious 3 42 turbo"]:
 		var s := Session.new()
 		assert_eq(s.run_line(line), USAGE, "'%s' is refused with the usage line" % line)
 		assert_true(s.failed, "'%s' counts as a failed command" % line)
+	# `--runs` takes the flag's own ceiling, and says so rather than repeating a
+	# range the reader has already gone past.
+	var over := Session.new().run_line("matchup reckless cautious --runs 2001 42")
+	assert_true(over.contains("2000"), "the flag's own limit is printed: %s" % over)
+	assert_true(over.begins_with(USAGE), "and it is still the usage line first: %s" % over)
+
+
+func test_the_games_ceiling_is_raised_by_runs_not_by_a_bigger_number() -> void:
+	## The whole point of `--runs` is a longer measurement in one command: 600 games
+	## of one pair used to be three reports a reader had to add up by hand.  The
+	## positional count keeps its guard, and is refused by naming the flag.
+	var plain := Session.new().run_line("matchup reckless cautious 201 42")
+	assert_true(plain.begins_with(USAGE), "over the ceiling is still the usage line: %s" % plain)
+	assert_true(plain.contains("--runs"), "and it names the way to ask for it: %s" % plain)
+	assert_false(plain.contains("games ("), "no report for a refused count: %s" % plain)
+	# 201 games is the cheapest number that could not be typed before the flag, and
+	# it is real: the guard is what a 2000-game analysis pass runs into.
+	var raised := Session.new().run_line("matchup reckless cautious --runs 201 42")
+	assert_true(raised.begins_with("matchup: 201 games"),
+			"with --runs the same count plays: %s" % raised.left(60))
+	assert_true(raised.contains("  seed: 42"), "off the seed it prints back")
 
 
 func test_a_seed_that_would_cross_zero_is_refused() -> void:
@@ -313,3 +340,88 @@ func test_new_and_status_bytes_are_unchanged() -> void:
 	var s := Session.new()
 	assert_eq("%s\n%s" % [s.run_line("new 1 2 42"), s.run_line("status")],
 			"\n".join(expected))
+
+
+# ---------------------------------------------------------------- matchup export tail
+
+func test_matchup_prints_the_same_per_game_tail_as_sim() -> void:
+	## The rows are `_export_block`'s shape, so a head-to-head of any length can be
+	## plotted instead of read off the five summary lines: a csv header plus one row
+	## per game, or one jsonl object each, always *after* the human report.  The
+	## `profiles` column is what makes the seat swap readable — the sides change seat
+	## every game, so a winner index alone cannot say who won.
+	var csv := String(Session.new().run_line("matchup reckless cautious 2 42 csv")).split("\n")
+	assert_true(csv[0].begins_with("matchup: 2 games"), "the report is still the head: %s" % csv[0])
+	assert_eq(String(csv[csv.size() - 3]),
+			"seed,winner,rounds,score_0,score_1,profiles", "the documented header, after the report")
+	# The two data rows, checked field by field (scores and winner are the engine's):
+	var tail := csv.slice(csv.size() - 2)
+	assert_eq(tail.size(), 2, "one row per game")
+	for i in range(2):
+		var cols: PackedStringArray = String(tail[i]).split(",")
+		assert_eq(cols.size(), 6, "seed,winner,rounds + 2 scores + profiles")
+		assert_eq(cols[0], str(42 + i), "the row carries its own seed")
+		assert_true(cols[1].is_valid_int() and cols[1].to_int() >= 0,
+				"a seat index won: %s" % tail[i])
+		assert_eq(cols[5], "rc" if i == 0 else "cr",
+				"game %d has %s in the dealer seat" % [i, "A" if i == 0 else "B"])
+	var jsonl := String(Session.new().run_line("matchup balanced reckless 2 42 jsonl")).split("\n")
+	var row: Dictionary = JSON.parse_string(String(jsonl[jsonl.size() - 2]))
+	assert_eq(int(row["seed"]), 42, "jsonl is one object per game, no header")
+	assert_eq(row["profiles"], "br", "the same field, named by profile letters")
+	assert_eq((row["scores"] as Array).size(), 2, "two seats, two scores")
+
+
+# ---------------------------------------------------------------- sim profile-slot
+
+func test_a_profile_slot_names_the_seats_and_stays_reproducible() -> void:
+	## `sim 12 rbc 7` asks for the rotation by name, so it has to play exactly the
+	## table `sim 12 3 7` plays — that identity is the byte-identity proof for the
+	## integer form, and the win counts are the whole game reduced.  `rrbc` is a
+	## four-seat table no seat count can ask for, and both the report and every
+	## export row say what actually ran.
+	var named := String(Session.new().run_line("sim 12 rbc 7")).split("\n")
+	var rotated := String(Session.new().run_line("sim 12 3 7")).split("\n")
+	assert_eq(named.slice(1), rotated.slice(1),
+			"naming the rotation changes the label, not the game")
+	assert_true(String(rotated[0]).contains(", 3 bots —"),
+			"the integer form is labelled exactly as before: %s" % rotated[0])
+	assert_true(String(named[0]).contains(", 3 bots (rbc) —"),
+			"the letters form names its seats: %s" % named[0])
+	var mixed := String(Session.new().run_line("sim 4 rrbc 7 jsonl")).split("\n")
+	var row: Dictionary = JSON.parse_string(String(mixed[mixed.size() - 1]))
+	assert_eq(row["profiles"], "rrbc", "each row records who ran each seat")
+	assert_eq((row["scores"] as Array).size(), 4, "four letters, four seats")
+	assert_true(String(mixed[0]).contains(", 4 bots (rrbc)"),
+			"and the report does too: %s" % mixed[0])
+
+
+func test_a_profile_slot_that_names_nothing_is_one_clean_error() -> void:
+	## Neither a seat count nor a letters token: one usage line that shows both
+	## accepted forms, and no game played behind it.  The alternative — the old
+	## silent fallback to three seats — reports a table nobody asked for, and letting
+	## the splitter break the line instead reports a bogus *command* after a full
+	## game, which is two answers to one command.
+	for line in ["sim 3 rbx 7", "sim 3 turbo", "sim 3 rb1 7"]:
+		var s := Session.new()
+		var out := String(s.run_line(line))
+		assert_true(s.failed, "'%s' fails the command" % line)
+		assert_eq(out.split("\n").size(), 1, "'%s' is one error line: %s" % [line, out])
+		assert_true(out.contains("rbcr"), "'%s' shows the letters form: %s" % [line, out])
+		assert_false(out.contains("games ("), "no report behind the error: %s" % out)
+	# One letter is one seat, and the engine seats run from two: the count guard
+	# answers that, in the same line the integer form uses.
+	var alone := Session.new()
+	assert_eq(alone.run_line("sim 3 r 7"), SIM_USAGE, "one seat is below the minimum")
+	assert_true(alone.failed, "and it is a failure")
+
+
+func test_a_profile_batch_is_reproducible_and_its_export_too() -> void:
+	## The determinism contract the export exists for, now for a mixed table: the same
+	## seed and the same seat composition give the same bytes, twice, in two fresh
+	## sessions, and a different composition gives different ones.
+	var a := Session.new().run_line("sim 5 rbcr 4242 csv")
+	var b := Session.new().run_line("sim 5 rbcr 4242 csv")
+	assert_eq(a, b, "the same letters batch replays byte for byte")
+	assert_ne(a, Session.new().run_line("sim 5 cbrb 4242 csv"),
+			"a different table is a different run")
