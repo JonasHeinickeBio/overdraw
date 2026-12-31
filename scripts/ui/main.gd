@@ -29,6 +29,42 @@ const CARD_COLORS := {
 	Card.Kind.PARACHUTE: Color("#5bb87a"),
 }
 
+## The card faces for the colourblind-safe palette the menu's Colorblind switch opts
+## into: six of the eight Okabe-Ito colours, the qualitative set designed to stay
+## separated under deuteranopia and protanopia (Okabe & Ito 2008).
+##
+## They are checked rather than assumed. Simulating each face through the Vienot,
+## Brettel & Mollon 1999 dichromacy transforms and measuring the worst pair in CIE76
+## `delta-E`: 24.9 under deuteranopia and 24.8 under protanopia, at which point the
+## closest two kinds are `BONUS` sky and `MULTIPLIER` blue. The palette above scores
+## 2.2 for that same pair under deuteranopia — `#5b8dd9` and `#9b6dd9` are the same
+## colour to a deuteranope — which is the defect this set exists to fix.
+##
+## Two colours per pair is not the whole of the safety: see `CARD_MARKS`, which gives
+## every kind a shape as well. `NUMBER` keeps the paper face it has always had; the
+## digits are what names a number card, and a plain face is the marker for it.
+const CARD_COLORS_CB := {
+	Card.Kind.NUMBER: Color("#f4f1e6"),  # paper, as shipped
+	Card.Kind.BONUS: Color("#56B4E9"),  # sky blue
+	Card.Kind.MULTIPLIER: Color("#0072B2"),  # blue
+	Card.Kind.ANCHOR: Color("#F0E442"),  # yellow
+	Card.Kind.SQUALL: Color("#D55E00"),  # vermillion
+	Card.Kind.PARACHUTE: Color("#009E73"),  # bluish green
+}
+
+## The non-colour marker for each kind, drawn by `CardKindMark` over the card face
+## while `CARD_COLORS_CB` is in use, and the reason the palette above is a support and
+## not the only cue: a triangle, a diamond, a square and a disc are told apart with no
+## colour vision at all. `NUMBER` is absent from this dict on purpose — its face is its
+## digits, so the absence of a marker names it.
+const CARD_MARKS := {
+	Card.Kind.BONUS: CardKindMark.Shape.TRIANGLE,
+	Card.Kind.MULTIPLIER: CardKindMark.Shape.DIAMOND,
+	Card.Kind.ANCHOR: CardKindMark.Shape.SQUARE,
+	Card.Kind.SQUALL: CardKindMark.Shape.DISC,
+	Card.Kind.PARACHUTE: CardKindMark.Shape.CROSS,
+}
+
 ## The headless agent CLI.  This frontend needs it for exactly one decision — the
 ## moment it should not build an interface at all — because an exported binary can
 ## only take commands here (`-s/--script` is editor-only since Godot 4.6).  See
@@ -84,6 +120,11 @@ var sound: UiSound
 var sound_player: AudioStreamPlayer
 var sound_toggle: CheckBox
 var win_sound_played := false
+
+# The colourblind-safe card palette, and the menu switch that opts into it. Off means
+# `CARD_COLORS` and no corner marker: the faces every screenshot of this game shows.
+var colorblind := false
+var colorblind_toggle: CheckBox
 
 # Hotseat model: how many of the seats are played on this device (1 = the
 # single-human table the UI shipped with), which seat's hand is on screen, and
@@ -163,6 +204,9 @@ func _build_menu() -> void:
 
 	opts.add_child(_labeled_row("Sound", _sound_toggle()))
 	sound_toggle = opts.get_child(opts.get_child_count() - 1).get_child(1)
+
+	opts.add_child(_labeled_row("Colorblind", _colorblind_toggle()))
+	colorblind_toggle = opts.get_child(opts.get_child_count() - 1).get_child(1)
 
 	var start := Button.new()
 	start.text = "START"
@@ -310,6 +354,24 @@ func _sound_toggle() -> CheckBox:
 func _on_sound_toggled(on: bool) -> void:
 	if sound != null:
 		sound.muted = not on
+
+
+## The menu's "Colorblind" switch. Unchecked by default, exactly like the Sound row:
+## the safe palette is opt-in, so a first run draws the card faces it has always drawn.
+func _colorblind_toggle() -> CheckBox:
+	var c := CheckBox.new()
+	c.button_pressed = false
+	c.toggled.connect(_on_colorblind_toggled)
+	return c
+
+
+## The handler that press is wired to. The palette is read while building a card face,
+## so a table already on screen has to be redrawn: `refresh()` rebuilds every face
+## through `make_card_view()`, which is the same call a state change makes.
+func _on_colorblind_toggled(on: bool) -> void:
+	colorblind = on
+	if state != null:
+		refresh()
 
 
 func _on_start() -> void:
@@ -550,7 +612,7 @@ func _build_sound(host: Node) -> UiSound:
 func make_card_view(c: Card, small := false) -> PanelContainer:
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = CARD_COLORS.get(c.kind, PANEL)
+	sb.bg_color = (CARD_COLORS_CB if colorblind else CARD_COLORS).get(c.kind, PANEL)
 	sb.corner_radius_top_left = 6
 	sb.corner_radius_top_right = 6
 	sb.corner_radius_bottom_left = 6
@@ -565,13 +627,30 @@ func make_card_view(c: Card, small := false) -> PanelContainer:
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	l.add_theme_font_size_override("font_size", 20 if not small else 13)
-	l.add_theme_color_override("font_color", Color("#1b1e2b") if c.kind != Card.Kind.MULTIPLIER else Color("#ffffff"))
-	if c.kind == Card.Kind.BONUS:
-		l.add_theme_color_override("font_color", Color("#ffffff"))
+	l.add_theme_color_override("font_color", _card_ink(c.kind))
 	panel.add_child(l)
+	# The shape goes over the face it names, in that face's own ink, and only while the
+	# safe palette is in use: a first run's card view is the two nodes it has always
+	# been, the panel and its label.
+	if colorblind and CARD_MARKS.has(c.kind):
+		var mark := CardKindMark.new()
+		mark.shape = CARD_MARKS[c.kind]
+		mark.ink = _card_ink(c.kind)
+		panel.add_child(mark)
 	panel.custom_minimum_size = Vector2(52, 72) if not small else Vector2(34, 48)
 	panel.tooltip_text = c.display_name()
 	return panel
+
+
+## The ink for a card face: dark on the light faces, white on the dark ones. Which
+## faces are dark depends on which palette is in use, so both rules are stated rather
+## than derived — and the shipped one is untouched by the switch. `#0072B2` is the one
+## colour of the safe set that needs white text (5.2:1, against 3.2:1 for dark), and its
+## sky-blue bonus face is the one that must not have it: 7.2:1 dark, 2.3:1 white.
+func _card_ink(kind: int) -> Color:
+	if kind == Card.Kind.MULTIPLIER or (kind == Card.Kind.BONUS and not colorblind):
+		return Color("#ffffff")
+	return Color("#1b1e2b")
 
 
 # ---------------------------------------------------------------- refresh
@@ -1093,9 +1172,10 @@ func _bot_for(idx: int) -> Bot:
 
 # ---------------------------------------------------------------- menu settings
 #
-# What the menu was set to is what the next run opens with: seats, humans, seed
-# and the Sound switch, in one ConfigFile under `user://` (docs/RULES.md §1.1).
-# The four menu controls are the whole of it — a game in progress is never stored
+# What the menu was set to is what the next run opens with: seats, humans, seed, the
+# Sound switch and the Colorblind switch, in one ConfigFile under `user://`
+# (docs/RULES.md §12.1).
+# The five menu controls are the whole of it — a game in progress is never stored
 # here, and the engine still has exactly one home in `GameState`.
 
 const SETTINGS_PATH := "user://overdraw.cfg"
@@ -1135,9 +1215,14 @@ func _load_menu_settings() -> void:
 		# Setting the switch is what calls `_on_sound_toggled`, the same route a
 		# press takes, so the helper never disagrees with the control beside it.
 		sound_toggle.button_pressed = on
+	var safe := _remembered_bool(cfg, "colorblind", colorblind_toggle.button_pressed)
+	if safe != colorblind_toggle.button_pressed:
+		# Same route, same reason: `_on_colorblind_toggled` is what the press handler
+		# is, so the palette the table draws cannot disagree with the switch.
+		colorblind_toggle.button_pressed = safe
 
 
-## Write the four menu values. START is the one moment the UI knows the player
+## Write the five menu values. START is the one moment the UI knows the player
 ## meant what the controls showed; a file this run cannot write is not a reason to
 ## stop the game, so `save()`'s error code is deliberately not acted on.
 func _save_menu_settings() -> void:
@@ -1146,6 +1231,7 @@ func _save_menu_settings() -> void:
 	cfg.set_value(SETTINGS_SECTION, "humans", humans_option.selected + 1)
 	cfg.set_value(SETTINGS_SECTION, "seed", int(seed_spin.value))
 	cfg.set_value(SETTINGS_SECTION, "sound", sound_toggle.button_pressed)
+	cfg.set_value(SETTINGS_SECTION, "colorblind", colorblind_toggle.button_pressed)
 	cfg.save(settings_path)
 
 
@@ -1157,7 +1243,7 @@ func _save_menu_settings() -> void:
 ## to stderr (measured on 4.8), and `tools/check.sh` fails its GUI stages on any ERROR
 ## line. So a file the player cannot have meant — one opened in an editor and typed
 ## into, or truncated mid-write — would otherwise fail a build instead of falling back
-## to the defaults. A value here is only allowed to be what `save()` of these four keys
+## to the defaults. A value here is only allowed to be what `save()` of these five keys
 ## can produce, or what a hand edit of them can parse: a comment line, a blank, a
 ## `[section]` header, or `key=` followed by an int, a float, `true`/`false`, or one
 ## quoted string that actually ends. Anything else is read as no file at all. A quoted

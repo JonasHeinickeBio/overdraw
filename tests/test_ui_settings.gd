@@ -1,10 +1,10 @@
 extends GutTest
 ## The menu's remembered settings (`scripts/ui/main.gd`, `SETTINGS_PATH`).
 ##
-## What the menu was set to last time is what it shows this time: seats, humans, seed
-## and the Sound switch, in one ConfigFile. The behaviour worth pinning down is not that
-## a value survives a write and a read — that is `ConfigFile`'s own test — but the three
-## promises this layer makes on top of it:
+## What the menu was set to last time is what it shows this time: seats, humans, seed,
+## the Sound switch and the Colorblind switch, in one ConfigFile. The behaviour worth
+## pinning down is not that a value survives a write and a read — that is `ConfigFile`'s
+## own test — but the three promises this layer makes on top of it:
 ##
 ##   1. a first run is unchanged by any of this: the defaults are the ones the menu has
 ##      always shipped with, and loading writes nothing;
@@ -65,15 +65,18 @@ func test_first_run_shows_the_shipped_defaults() -> void:
 	assert_eq(_ui.humans_option.selected, 0, "one human, the rest bots")
 	assert_eq(int(_ui.seed_spin.value), SHIPPED_SEED, "seed from the clock")
 	assert_false(_ui.sound_toggle.button_pressed, "sound off")
+	assert_false(_ui.colorblind_toggle.button_pressed, "the shipped card faces")
+	assert_false(_ui.colorblind, "and the palette in use is the one that ships")
 	assert_false(_ui.bots_check.button_pressed, "the retired fill-with-bots switch is released")
 
 
-func test_start_writes_the_four_menu_values() -> void:
+func test_start_writes_the_five_menu_values() -> void:
 	## START is the moment the UI takes the player at their word, and it is the only
 	## thing that writes.
 	_ui.players_spin.value = 5
 	_ui.humans_option.select(2)
 	_ui.seed_spin.value = 777
+	_ui.colorblind_toggle.button_pressed = true
 	_ui._on_start()
 	assert_true(FileAccess.file_exists(SCRATCH_SETTINGS), "START wrote the file")
 	var cfg := _read_scratch()
@@ -84,10 +87,12 @@ func test_start_writes_the_four_menu_values() -> void:
 		"the human count is stored as a count, not an option index")
 	assert_eq(int(cfg.get_value("menu", "seed", 0)), 777, "the seed was remembered")
 	assert_eq(int(cfg.get_value("menu", "sound", 0)), 0, "sound off is remembered as off")
+	assert_eq(int(cfg.get_value("menu", "colorblind", 0)), 1,
+		"and colorblind on is remembered as on")
 
 
 func test_the_file_holds_the_menu_and_nothing_else() -> void:
-	## Play a game after START and the file is still four keys in one section. A settings
+	## Play a game after START and the file is still five keys in one section. A settings
 	## file that grew a `state` section would be a second place the engine's rules live,
 	## which is the thing `AGENTS.md` says this UI must never become.
 	_ui.seed_spin.value = SEED
@@ -103,8 +108,8 @@ func test_the_file_holds_the_menu_and_nothing_else() -> void:
 	for k in cfg.get_section_keys("menu"):
 		keys.append(str(k))
 	keys.sort()
-	assert_eq(",".join(keys), "humans,players,seed,sound",
-		"the four controls and nothing else (got %s)" % ", ".join(keys))
+	assert_eq(",".join(keys), "colorblind,humans,players,seed,sound",
+		"the five controls and nothing else (got %s)" % ", ".join(keys))
 
 
 func test_loading_puts_remembered_values_in_the_controls() -> void:
@@ -112,7 +117,7 @@ func test_loading_puts_remembered_values_in_the_controls() -> void:
 	## the controls are moved first and the file is written behind the UI's back — which
 	## is exactly what a previous run leaves on disk.
 	_write_scratch("; Engine configuration file.\n[menu]\n\nplayers=6\nhumans=4\n"
-		+ "seed=1234\nsound=true\n")
+		+ "seed=1234\nsound=true\ncolorblind=true\n")
 	_ui.players_spin.value = 2
 	_ui.humans_option.select(0)
 	_ui.seed_spin.value = 0
@@ -121,6 +126,7 @@ func test_loading_puts_remembered_values_in_the_controls() -> void:
 	assert_eq(_ui.humans_option.selected, 3, "the count became its option index")
 	assert_eq(int(_ui.seed_spin.value), 1234, "the seed came from the file")
 	assert_true(_ui.sound_toggle.button_pressed, "the switch came from the file")
+	assert_true(_ui.colorblind_toggle.button_pressed, "and so did the palette switch")
 
 
 func test_a_missing_file_changes_nothing_and_creates_nothing() -> void:
@@ -162,6 +168,7 @@ func test_a_second_boot_reads_the_file_back() -> void:
 	_ui.seed_spin.value = 4242
 	_ui.humans_option.select(1)
 	_ui.sound_toggle.button_pressed = true
+	_ui.colorblind_toggle.button_pressed = true
 	_ui._on_start()  # START is the moment the menu is meant to be written
 	var second = (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	second.settings_path = SCRATCH_SETTINGS
@@ -172,6 +179,8 @@ func test_a_second_boot_reads_the_file_back() -> void:
 	assert_false(second.table_root.visible, "and still shows the menu, not a game")
 	assert_true(second.sound_toggle.button_pressed, "and the remembered switch")
 	assert_false(second.sound.muted, "told to the helper, not just drawn on the control")
+	assert_true(second.colorblind_toggle.button_pressed, "and the palette switch")
+	assert_true(second.colorblind, "told to the palette, not just drawn on the control")
 	if is_instance_valid(second.bots_check):
 		second.bots_check.free()  # the retired control is never parented
 	second.free()
@@ -206,11 +215,34 @@ func test_values_of_the_wrong_type_are_no_values() -> void:
 	## These parse — a quoted string is valid ConfigFile syntax — so the type test in
 	## `_remembered_int` and `_remembered_bool` is what stands between a hand edit and a
 	## runtime error: `players_spin.value = "abc"` is not a thing a SpinBox accepts.
-	_write_scratch('[menu]\n\nplayers="abc"\nseed="seven"\nsound="yes"\n')
+	_write_scratch('[menu]\n\nplayers="abc"\nseed="seven"\nsound="yes"\ncolorblind="always"\n')
 	_ui._load_menu_settings()
 	assert_eq(int(_ui.players_spin.value), SHIPPED_PLAYERS, "a word is not a seat count")
 	assert_eq(int(_ui.seed_spin.value), SHIPPED_SEED, "a word is not a seed")
 	assert_false(_ui.sound_toggle.button_pressed, "a word is not a switch")
+	assert_false(_ui.colorblind_toggle.button_pressed, "neither is a word for the palette")
+	assert_false(_ui.colorblind, "and the palette stays on the faces that ship")
+
+
+func test_an_int_is_not_a_switch() -> void:
+	## The boolean edge of the same rule, and the one a hand edit is most likely to hit:
+	## `colorblind=1` reads back as an int, `sound=0` as an int, and neither is a `bool`,
+	## so `_remembered_bool` answers with the fallback rather than guessing that 1 means
+	## yes. Both spellings of an actual value still work, or the file this UI writes
+	## itself would stop loading.
+	_write_scratch("[menu]\n\nsound=1\ncolorblind=1\n")
+	_ui._load_menu_settings()
+	assert_false(_ui.sound_toggle.button_pressed, "1 is not true")
+	assert_false(_ui.colorblind_toggle.button_pressed, "and not for the palette either")
+	_write_scratch("[menu]\n\nsound=false\ncolorblind=false\n")
+	_ui._load_menu_settings()
+	assert_false(_ui.sound_toggle.button_pressed, "false is false")
+	assert_false(_ui.colorblind_toggle.button_pressed, "and so is the palette's")
+	_write_scratch("[menu]\n\nsound=true\ncolorblind=true\n")
+	_ui._load_menu_settings()
+	assert_true(_ui.sound_toggle.button_pressed, "the two words `save()` writes do load")
+	assert_true(_ui.colorblind_toggle.button_pressed, "both of them")
+	assert_true(_ui.colorblind, "and the switch that came from the file told the palette")
 
 
 func test_the_smallest_int_is_not_the_largest_option() -> void:
