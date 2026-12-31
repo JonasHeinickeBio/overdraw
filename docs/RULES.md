@@ -562,8 +562,11 @@ plus the `+parachute` and `+OVERDRAW` markers) stay on their panels
 (`main.gd:590-591`). The record — which the gate used to leave wide open — is now
 redacted while it is up. Each check below is about the frame being painted, not the
 engine: `state.log` is never mutated, so the CLI transcript (`§10`) stays
-byte-identical and `docs/images/05-hotseat-ready.png` may lag this behaviour until
-the next recapture.
+byte-identical. `docs/images/05-hotseat-ready.png` is current with it: the five README
+shots were re-captured together from one build on 2026-12-30, after this redaction
+landed. Reproducing that PNG byte-for-byte is a within-environment claim (`AGENTS.md`,
+docs/images/), not a per-commit test, so a later change to the painted record means
+re-shooting all five.
 
 The redaction rules, applied **only while `_gate_on()`** and only to a line whose
 owning seat is neither a bot nor the human on the clock (that seat's lines, and the

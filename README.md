@@ -105,10 +105,11 @@ Pick the number of seats (2–8), how many of them are humans sharing this devic
 (1 = you against bots, which is the default), set a seed (0 = random) and press
 **START** — or press Enter, which is START while the menu is showing. Bots play
 themselves with a short delay so turns stay readable; "How to play" opens the rules as
-a card on the menu, and **Close** puts the menu back. Those four menu choices are kept
-for the next run, in `user://overdraw.cfg` (Godot's per-user data folder: on Linux
-`~/.local/share/godot/app_userdata/Overdraw/`). Delete that file to start over from the
-defaults; a file that is missing or unreadable uses them by itself.
+a card on the menu, and **Close** puts the menu back. Seats, humans, seed and the
+**Sound** switch below are kept for the next run, in `user://overdraw.cfg` (Godot's
+per-user data folder: on Linux `~/.local/share/godot/app_userdata/Overdraw/`). Delete
+that file to start over from the defaults; a file that is missing or unreadable uses
+them by itself.
 
 At the table, **Space draws** (HIT) and **Enter** does the one thing the screen is
 asking for — READY at a hand-off, NEXT ROUND at the end of a round, otherwise bank
