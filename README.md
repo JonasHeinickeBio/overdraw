@@ -105,11 +105,19 @@ Pick the number of seats (2–8), how many of them are humans sharing this devic
 (1 = you against bots, which is the default), set a seed (0 = random) and press
 **START** — or press Enter, which is START while the menu is showing. Bots play
 themselves with a short delay so turns stay readable; "How to play" opens the rules as
-a card on the menu, and **Close** puts the menu back. Seats, humans, seed and the
-**Sound** switch below are kept for the next run, in `user://overdraw.cfg` (Godot's
-per-user data folder: on Linux `~/.local/share/godot/app_userdata/Overdraw/`). Delete
-that file to start over from the defaults; a file that is missing or unreadable uses
-them by itself.
+a card on the menu, and **Close** puts the menu back. Seats, humans, seed, the
+**Sound** switch and the **Colorblind** switch below are kept for the next run, in
+`user://overdraw.cfg` (Godot's per-user data folder: on Linux
+`~/.local/share/godot/app_userdata/Overdraw/`). Delete that file to start over from
+the defaults; a file that is missing or unreadable uses them by itself.
+
+**Colorblind** is an opt-in palette for the card faces: six of the Okabe-Ito colours,
+chosen to stay apart when red and green do not, with a shape drawn in the corner of
+every special kind (triangle on a bonus, diamond on the multiplier, square on an
+Anchor, disc on a Squall, cross on a Parachute) so that no card is told apart by
+colour alone. Number cards keep the plain paper face they have always had — their
+digits already say which card they are. The switch is off by default, applies to the
+table already in play, and is remembered like the rest of the menu.
 
 At the table, **Space draws** (HIT) and **Enter** does the one thing the screen is
 asking for — READY at a hand-off, NEXT ROUND at the end of a round, otherwise bank

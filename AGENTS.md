@@ -113,8 +113,8 @@ hand on screen is the one belonging to the human holding the device, and every
 change of hands stops at a "Pass to Player N — press READY" gate before that
 player's turn is drawn.
 
-Two more UI contracts a change has to keep. The menu's four settings (Players,
-Humans, Seed, Sound) are the only thing `main.gd` persists: written at START to
+Two more UI contracts a change has to keep. The menu's five settings (Players,
+Humans, Seed, Sound, Colorblind) are all `main.gd` persists: written at START to
 `user://overdraw.cfg`, read back at `_ready()`, and an unreadable or unusable file
 falls back to the built defaults without printing anything (a `ConfigFile` parse error
 on stderr fails the gate's GUI stages). Any driver that instantiates the scene — a

@@ -14,6 +14,11 @@ extends SceneTree
 ## pressed twice, when the seat before them busted, when an action parks the clock
 ## on them mid-turn, and when a bot turn sits between two humans.
 ##
+## The palette step (`_card_palette`) drives the menu's Colorblind switch and reads the
+## card faces back off the UI: the shipped colours with the switch off, the
+## colourblind-safe set with one shape per kind with it on, and the table already on
+## screen redrawn in both directions.
+##
 ## Usage (tools/check.sh step 5 does this):
 ##   godot --headless --path . -s res://scripts/tools/ui_smoke.gd
 ##
@@ -94,6 +99,7 @@ func _drive() -> void:
 	# the hotseat steps fire real transitions and must not start opening a device.
 	_hotseat_steps(ui)
 	_gate_keys(ui)
+	_card_palette(ui)
 	_sound_cues(ui)
 	# Last, because it unmutes the helper (a remembered "sound on" does that) and
 	# leaves the menu controls on the values it wrote to the scratch file.
@@ -276,6 +282,12 @@ func _first_run_menu(ui) -> void:
 	_check(int(ui.seed_spin.value) == 0,
 		"a first run seeds from the clock (got %d)" % int(ui.seed_spin.value))
 	_check(not ui.sound_toggle.button_pressed, "a first run has the Sound switch off")
+	_check(not ui.colorblind_toggle.button_pressed,
+		"a first run has the Colorblind switch off")
+	_check(not ui.colorblind,
+		"and the safe palette is not in use: a first run draws the faces it always drew")
+	_check(_switch_row(ui, "Colorblind"),
+		"the Colorblind switch is a labelled row of the menu, like Players and Sound")
 	_check(not ui.bots_check.button_pressed,
 		"and the retired fill-with-bots switch is still released, as it always was")
 	_check(not FileAccess.file_exists(SCRATCH_SETTINGS),
@@ -483,6 +495,164 @@ func _gate_keys(ui) -> void:
 	ui.players_spin.value = SEATS
 
 
+# ---------------------------------------------------------------- card palette
+
+func _card_palette(ui) -> void:
+	## The opt-in colourblind-safe palette, driven from the menu switch exactly as a
+	## player drives it. Three promises, in the order the failure modes matter:
+	##
+	##   * with the switch OFF the card faces are the ones the UI has always drawn, and
+	##     no card carries a marker — the default path is not merely similar, it is the
+	##     same tree (`docs/RULES.md §13`);
+	##   * with it ON the five special kinds are told apart by shape as well as by
+	##     colour, and no two of the six faces share a colour, which is the whole point
+	##     of the set (the shipping palette's two closest faces are the bonus and the
+	##     multiplier, 2.2 delta-E apart for a deuteranope);
+	##   * a table already on screen is redrawn when the switch moves, and redrawn back
+	##     when it moves again — a palette that only applied to the next game would
+	##     leave the player staring at the old colours.
+	var kinds := _kind_cards()
+	var off := {}  # kind -> the face colour that kind has with the switch off
+	for c in kinds:
+		var plain := _view_of(ui, c)
+		off[c.kind] = _face_of(plain)
+		_check(_marks_in(plain).is_empty(),
+			"a %s face carries no marker while the switch is off" % c.display_name())
+		plain.free()
+	ui.colorblind_toggle.button_pressed = true  # as a press does: it runs the handler
+	_check(ui.colorblind, "the Colorblind switch is what puts the safe palette in use")
+	var on := {}
+	var shapes := {}
+	for c in kinds:
+		var view := _view_of(ui, c)
+		on[c.kind] = _face_of(view)
+		var marks := _marks_in(view)
+		if c.kind == Card.Kind.NUMBER:
+			_check(marks.is_empty(), "a number card stays plain: its digits are its marker")
+			_check(on[c.kind] == off[c.kind], "and keeps the paper face it has always had")
+		else:
+			_check(marks.size() == 1, "a %s face gains one marker" % c.display_name())
+			_check(on[c.kind] != off[c.kind], "and the kind's colour changes with it")
+			for m in marks:
+				shapes[c.kind] = m.shape
+		view.free()
+	_check(shapes.size() == 5 and _duplicate(shapes.values()) == "",
+		"every kind but NUMBER has its own shape (shapes %s)" % str(shapes.values()))
+	var dup := _duplicate(on.values())
+	_check(dup == "", "no two kinds wear the same face in the safe palette (%s)" % dup)
+	# A table that is already standing has to change with the switch, not just the next
+	# one to be dealt. The switch is on while the game below is dealt, so the card the
+	# drive deals next is drawn in the safe palette — an `x2` rather than an action card,
+	# because an Anchor or a Squall is retired into `pending_action` and never reaches a
+	# row — and putting the switch back has to repaint the face on screen.
+	if not _restart(ui, "the colourblind step"):
+		return
+	_stack(ui, Card.multiplier())
+	ui._on_hit()
+	var live := _face_by_name(ui.table, Card.multiplier().display_name())
+	if live == null:
+		_check(false, "the table did not draw the x2 the step dealt")
+		return
+	_check(_marks_in(live).size() == 1, "the face on screen carries its marker")
+	_check(_face_of(live) == on[Card.Kind.MULTIPLIER],
+		"and is filled with the safe palette's colour, not the one it was built in")
+	ui.colorblind_toggle.button_pressed = false
+	_check(not ui.colorblind, "turning the switch off hands the shipped palette back")
+	var back := _face_by_name(ui.table, Card.multiplier().display_name())
+	if back == null:
+		_check(false, "the table lost the x2 on the way back")
+		return
+	_check(_marks_in(back).is_empty(), "the marker on screen goes with the switch")
+	_check(_face_of(back) == off[Card.Kind.MULTIPLIER],
+		"and the face on screen is the colour it had before any of this")
+
+
+func _kind_cards() -> Array:
+	## One card of every kind, in `Card.Kind` order. Real `Card`s rather than kind
+	## integers: the palette is a property of the face `make_card_view` paints.
+	return [Card.number(7), Card.bonus(2), Card.multiplier(), Card.anchor(),
+		Card.squall(), Card.parachute()]
+
+
+func _view_of(ui, c: Card) -> PanelContainer:
+	## A card face built by the UI itself, unparented. Free it after reading it.
+	return ui.make_card_view(c)
+
+
+func _face_of(view: PanelContainer) -> Color:
+	## The colour a card face is filled with, off the stylebox the UI put on it.
+	return (view.get_theme_stylebox("panel") as StyleBoxFlat).bg_color
+
+
+func _marks_in(view: PanelContainer) -> Array:
+	## The marker children of a card face (`CardKindMark` only, so the card's own label
+	## is not counted as one).
+	var marks: Array = []
+	for child in view.get_children():
+		if child is CardKindMark:
+			marks.append(child)
+	return marks
+
+
+func _face_by_name(node: Node, wanted: String) -> PanelContainer:
+	## The first card face drawn anywhere below `node` whose tooltip is that display name
+	## (null when none is). The search is by face rather than by index because the table
+	## rebuilds its rows on every refresh, and the `x2` the step deals could land in the
+	## hand area or in a rival's row depending on whose turn it became.
+	for child in node.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var panel := child as PanelContainer
+		if panel != null and panel.tooltip_text == wanted:
+			return panel
+		var found := _face_by_name(child, wanted)
+		if found != null:
+			return found
+	return null
+
+
+func _switch_row(ui, text: String) -> bool:
+	## True when the menu shows `text` as the label of a row whose control is a
+	## `CheckBox` — the shape of the Sound row. A switch in the settings list is what a
+	## player looks for, so the row is checked for being one and not merely for existing.
+	var label := _label_by_text(ui.menu, text)
+	if label == null:
+		return false
+	var row := label.get_parent() as HBoxContainer
+	if row == null or row.get_child_count() < 2:
+		return false
+	return row.get_child(1) is CheckBox
+
+
+func _label_by_text(node: Node, text: String) -> Label:
+	## The first `Label` below `node` showing exactly `text`, depth first (null if none).
+	for child in node.get_children():
+		var l := child as Label
+		if l != null and l.text == text:
+			return l
+		var found := _label_by_text(child, text)
+		if found != null:
+			return found
+	return null
+
+
+func _duplicate(values: Array) -> String:
+	## The entries that appear more than once, for a failure message ("" when none do).
+	## A `Color` is hashable and compares by value, which is what a face-colour check
+	## needs; the shape check rides on the same rule with ints.
+	var seen := {}
+	var again := {}
+	for v in values:
+		if seen.has(v):
+			again[v] = true
+		seen[v] = true
+	var out := ""
+	for v in again:
+		out += str(v) + " "
+	return out
+
+
+
 # ---------------------------------------------------------------- settings
 
 
@@ -501,6 +671,7 @@ func _settings_roundtrip(ui) -> void:
 	ui.humans_option.select(2)
 	ui.seed_spin.value = 777
 	ui.sound_toggle.button_pressed = true  # as a press does: it unmutes the helper
+	ui.colorblind_toggle.button_pressed = true  # and this one redraws the faces
 	ui._on_start()
 	_check(FileAccess.file_exists(SCRATCH_SETTINGS),
 		"START wrote the settings file it reads back")
@@ -514,11 +685,14 @@ func _settings_roundtrip(ui) -> void:
 		"the seed was remembered (got %s)" % saved.get_value("menu", "seed", 0))
 	_check(bool(saved.get_value("menu", "sound", false)),
 		"the Sound switch was remembered (got %s)" % saved.get_value("menu", "sound", false))
+	_check(bool(saved.get_value("menu", "colorblind", false)),
+		"the Colorblind switch was remembered (got %s)"
+		% saved.get_value("menu", "colorblind", false))
 	var keys: Array[String] = []
 	for k in saved.get_section_keys("menu"):
 		keys.append(str(k))
 	keys.sort()
-	_check(",".join(keys) == "humans,players,seed,sound",
+	_check(",".join(keys) == "colorblind,humans,players,seed,sound",
 		"and nothing else is in the file: no game state, only the menu (keys %s)"
 		% ", ".join(keys))
 	# Put the shipped defaults back by hand, then let the UI read what it wrote: the
@@ -526,12 +700,17 @@ func _settings_roundtrip(ui) -> void:
 	_set_menu_defaults(ui)
 	ui._load_menu_settings()
 	_check(int(ui.players_spin.value) == 5 and ui.humans_option.selected == 2
-		and int(ui.seed_spin.value) == 777 and ui.sound_toggle.button_pressed,
+		and int(ui.seed_spin.value) == 777 and ui.sound_toggle.button_pressed
+		and ui.colorblind_toggle.button_pressed,
 		"loading put every remembered value back in its control (players %d, humans %d, "
 		% [ui.players_spin.value, ui.humans_option.selected]
-		+ "seed %d, sound %s)" % [int(ui.seed_spin.value), ui.sound_toggle.button_pressed])
+		+ "seed %d, sound %s, colorblind %s)"
+		% [int(ui.seed_spin.value), ui.sound_toggle.button_pressed,
+			ui.colorblind_toggle.button_pressed])
 	_check(not ui.sound.muted,
 		"and the remembered Sound switch reached the helper it belongs to")
+	_check(ui.colorblind,
+		"and the remembered Colorblind switch reached the palette it selects")
 	# A file that is not a file: never parsed, so it prints no engine error, and it
 	# changes nothing.
 	_set_menu_defaults(ui)
@@ -556,7 +735,7 @@ func _settings_roundtrip(ui) -> void:
 	# clamps to what the control allows, and a value of the wrong type is no value.
 	_set_menu_defaults(ui)
 	_write_settings("; Engine configuration file.\n[menu]\n\nplayers=99\nhumans=42\n"
-		+ "seed=\"abc\"\nsound=\"yes\"\n")
+		+ "seed=\"abc\"\nsound=\"yes\"\ncolorblind=\"always\"\n")
 	ui._load_menu_settings()
 	_check(int(ui.players_spin.value) == 8,
 		"a remembered seat count clamps to the seat limit (got %d)"
@@ -568,6 +747,8 @@ func _settings_roundtrip(ui) -> void:
 		"a seed of the wrong type is not a seed (got %d)" % int(ui.seed_spin.value))
 	_check(not ui.sound_toggle.button_pressed,
 		"a Sound value of the wrong type is not a switch")
+	_check(not ui.colorblind_toggle.button_pressed and not ui.colorblind,
+		"and neither is a Colorblind one: a word does not open the safe palette")
 	# And the file being gone is not an error either: that is the first run again.
 	_remove_scratch_settings()
 	ui.players_spin.value = 6
@@ -1266,14 +1447,16 @@ func _set_menu_defaults(ui) -> void:
 	ui.humans_option.select(0)
 	ui.seed_spin.value = 0
 	ui.sound_toggle.button_pressed = false
+	ui.colorblind_toggle.button_pressed = false
 
 
 func _menu_defaults_as_shown(ui) -> bool:
-	## True when the four menu controls show the shipped defaults, none of them moved by
+	## True when the five menu controls show the shipped defaults, none of them moved by
 	## whatever was just read.
 	return int(ui.players_spin.value) == DEFAULT_PLAYERS \
 		and ui.humans_option.selected == 0 and int(ui.seed_spin.value) == 0 \
-		and not ui.sound_toggle.button_pressed
+		and not ui.sound_toggle.button_pressed \
+		and not ui.colorblind_toggle.button_pressed
 
 
 func _check(ok: bool, what: String) -> void:
