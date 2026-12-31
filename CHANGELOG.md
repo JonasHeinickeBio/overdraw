@@ -15,6 +15,25 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
 
+### Continuous integration
+
+- The export presets are now a committed file instead of a workflow heredoc.
+  `export_presets.cfg` was gitignored and rewritten on every release run from a
+  126-line `cat > … <<'CFG'` block, on the grounds that the editor puts
+  machine-local paths in it — but the three `export_path` values it carries are
+  all relative (`build/overdraw.x86_64`, `export/web/index.html`,
+  `build/overdraw.exe`), so the file has no machine-local byte to hide. The
+  committed file is that heredoc body extracted unchanged, minus the six
+  `; PRESET BEGIN/END` lines whose only job was to let `docs/BUILD.md`'s
+  awk-and-sed recipe cut it back out of the YAML: a local export is now the same
+  command the release job runs, and a preset change is a diff of the preset. The
+  step that wrote it became `Check export presets`, which fails before the
+  templates are downloaded if the file is missing or no longer carries the three
+  names the export steps match on. The rewrite risk that does exist — opening the
+  editor's Export tab, which the headless commands do not touch (md5 held across
+  an import and three exports on 4.8) — is documented as "do not commit incidental
+  editor churn" rather than wished away. (#81)
+
 ## [0.2.5] - 2026-12-31
 
 Tag `v0.2.5`; PRs #75–#79. Shipped as `overdraw.x86_64`, `overdraw.exe` and
