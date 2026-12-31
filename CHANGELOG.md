@@ -35,6 +35,18 @@ Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
   asked for a one-command repro, which is what lets a maintainer re-run a report
   headlessly in a shipped binary with no engine installed. The long form stays
   in `AGENTS.md`, which the file links rather than copies. (#82)
+- The card faces have an opt-in colourblind-safe palette. The menu gained a fifth
+  control, **Colorblind** (`docs/RULES.md §13`), which selects `CARD_COLORS_CB`: five of
+  the eight Okabe-Ito colours over the paper face a number card has always had, measured
+  against the shipping set by pushing each face through the Vienot, Brettel & Mollon
+  1999 dichromacy transforms — the closest pair of the six goes from 2.2 `delta-E`
+  (deuteranopia, bonus against multiplier) to 24.9, and the same pair is 12.0 under
+  protanopia today. Colour is no longer the only cue either: while the safe palette is
+  in use each of the five special kinds is drawn with its own corner shape (`CardKindMark`
+  — triangle, diamond, square, disc, cross), in the same ink as the text beside it. Ink
+  is chosen per face so every one stays legible, the switch redraws a table already in
+  play, and the setting is remembered like the other four. Off is the default and the
+  shipped UI, node for node. (#84)
 
 ### Changed
 

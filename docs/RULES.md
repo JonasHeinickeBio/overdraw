@@ -2,9 +2,10 @@
 
 The canonical rulebook for Overdraw, transcribed from the shipped rules engine.
 Citations are `file:line` in `scripts/core/` (`card.gd`, `deck.gd`, `player.gd`,
-`game_state.gd`, `bot.gd`), plus `scripts/cli/cli_session.gd` and
-`scripts/ui/main.gd` where a limit lives in a frontend. Verified against `main` at
-`32103b1` (engine `game_state.gd` still the post-PR-#22 `retired`-pile engine; the
+`game_state.gd`, `bot.gd`), plus `scripts/cli/cli_session.gd` and the two files of
+`scripts/ui/` (`main.gd`, `card_kind_mark.gd`) where a limit lives in a frontend.
+Verified against `main` at `32103b1` (engine `game_state.gd` still the post-PR-#22
+`retired`-pile engine; the
 `cli_session.gd` cites below `_cmd_action` were re-derived after PR #37 unified the
 Squall transcript render for bot turns, and the toolchain is now Godot 4.8 / GUT
 9.7.1 per PR #38, which changes no rule), re-checked at `6d56cb8` where the three
@@ -13,7 +14,11 @@ frontend/operations sections (`§9` handoff privacy, `§10` seat naming,
 at the line the hotseat control pushed it to. The `§9` cites were re-derived again
 when the gated log/status redaction landed: it inserted a redaction block into
 `main.gd`, which shifted every `main.gd` line below it, so all of them — including
-the ones in `§1` and `§10` — were re-pointed by content. The CLI citations were re-derived a second
+the ones in `§1` and `§10` — were re-pointed by content. A third file,
+`scripts/ui/card_kind_mark.gd`, and a new `§13` arrive with the menu's Colorblind
+switch; its palette, marker and handler code sits above most of `main.gd`, so every
+`main.gd` cite here was re-pointed from the text it names rather than shifted by
+arithmetic. The CLI citations were re-derived a second
 time when the command engine moved out of `cli.gd` into `CliSession`
 (`scripts/cli/cli_session.gd`), which is where the headless CLI's rules live now:
 both front ends print the same `cli_session.gd` output, so a line range there is
@@ -45,9 +50,9 @@ banked points carry across rounds.
 | Constraint | Value | Source |
 |---|---|---|
 | Minimum seats | 2 | `game_state.gd:54` (`assert(player_names.size() >= 2)`) |
-| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:374-376`; UI seat spinner 2–8, default 3, `main.gd:155` |
-| Humans sharing one device (UI) | 1 by default, up to 4 on the menu (the CLI allows up to 7), chosen at the menu; two or more turn on the pass-device gate of `§9` | `main.gd:279-286` and `main.gd:320-321` |
-| Menu settings kept between runs (UI) | Players, Humans, Seed and Sound, written when START is pressed; a file that is missing or unusable leaves the defaults in this table | `§12.1` |
+| Maximum seats | 8 (enforced by the frontends, not the engine) | CLI `new`: humans 1–7, humans+bots 2–8, `cli_session.gd:374-376`; UI seat spinner 2–8, default 3, `main.gd:196` |
+| Humans sharing one device (UI) | 1 by default, up to 4 on the menu (the CLI allows up to 7), chosen at the menu; two or more turn on the pass-device gate of `§9` | `main.gd:323-330` and `main.gd:382-383` |
+| Menu settings kept between runs (UI) | Players, Humans, Seed, Sound and Colorblind, written when START is pressed; a file that is missing or unusable leaves the defaults in this table | `§12.1`, and `§13` for what the fifth one selects |
 | Teams | None — every seat plays for itself | `player.gd` holds one `total_score` per seat |
 
 Every rule below is seat-count agnostic; only the dealer rotation (`§3.2`) and
@@ -503,12 +508,12 @@ winner finishes around 208 points (`Appendix A.3`).
 ## 9. Passing the device: hotseat hand privacy
 
 Two or more humans may share one machine. The menu's Humans control offers 1 (vs
-bots), 2, 3 and 4 (`_humans_option()`, `main.gd:279-286`); START reads it as a
-1-based count and clamps that count to the seat total (`main.gd:320-321`), and
+bots), 2, 3 and 4 (`_humans_option()`, `main.gd:323-330`); START reads it as a
+1-based count and clamps that count to the seat total (`main.gd:382-383`), and
 hotseat is in force exactly when the count reaches two (`_hotseat()`,
-`main.gd:996-997`). The seats are named `Player 1…h` first and `Bot 1…k` after
-(`seat_names()`, `main.gd:353-363`), and a seat is bot-driven exactly when its name
-carries the `Bot` prefix (`bot_named()`, `main.gd:1038-1042`).
+`main.gd:1075-1076`). The seats are named `Player 1…h` first and `Bot 1…k` after
+(`seat_names()`, `main.gd:415-425`), and a seat is bot-driven exactly when its name
+carries the `Bot` prefix (`bot_named()`, `main.gd:1117-1121`).
 
 **This is a frontend rule, not an engine rule.** `GameState` has no notion of who
 is holding the device and cannot be told: the engine sees the same calls whatever
@@ -527,39 +532,39 @@ of this section describes. Bot seats are the deliberate exception: their rows an
 their log lines stay open, as they have always been in this UI.
 
 The gate is armed by a change of custody, not by a button press alone.
-`refresh()` runs `_sync_ready_gate()` before it draws anything (`main.gd:579-582`),
+`refresh()` runs `_sync_ready_gate()` before it draws anything (`main.gd:658-661`),
 and that function tracks the seat on the clock — a plain `TURN` or an unresolved
-`ACTION_PENDING` both count (`_on_the_clock()`, `main.gd:1019-1022`) — against the
+`ACTION_PENDING` both count (`_on_the_clock()`, `main.gd:1098-1101`) — against the
 seat already shown: when the two differ and the new one is human, the seat is
-`shown_seat` and the READY press is owed (`main.gd:1005-1016`). A bot seat,
+`shown_seat` and the READY press is owed (`main.gd:1084-1095`). A bot seat,
 `ROUND_END` and `GAME_OVER` are not handoffs, so they disarm the gate and leave
-the hand area empty on their own (`main.gd:1005-1016`). `_gate_on()` is the single
-test every one of the paths below asks (`main.gd:1000-1002`).
+the hand area empty on their own (`main.gd:1084-1095`). `_gate_on()` is the single
+test every one of the paths below asks (`main.gd:1079-1081`).
 
 | While the gate is on | What the screen does | Source |
 |---|---|---|
-| Hand area | no card views at all; one note `[ hand hidden — %s has not pressed READY ]` naming the incoming seat | `_rebuild_my_row()`, `main.gd:723-732` |
-| Hand area's own score line | blanked (the outgoing seat's `round / total` line does not linger) | `main.gd:731` |
-| Centre readouts | the pass banner only — the incoming seat's `Total / round so far` and its bust risk are both blanked, because both are read off a row that is hidden | `_refresh_center()`, `main.gd:691-697` |
-| HIT and STAY | disabled, so an over-eager press cannot act for the next player | `main.gd:596-601` |
-| Opponents row | the seat on the clock is never repeated there while its hand is on screen, and a seat whose hand is *not* on screen is listed face down | `_rebuild_opponents()`, `main.gd:613-625` |
-| Which hand the area would show | none: `-1` while the READY press is owed | `_hand_seat()`, `main.gd:739-747` |
-| The incoming player's card faces | never drawn outside the hand area: every human seat is face down in the row | `_hide_hand()`, `main.gd:750-756`, `main.gd:666-671` |
-| Event-log panel | every line already written is re-painted from the engine's own text against this frame, so a hidden seat's card faces print `a card` and the numbers that would name its hand are degraded (the rules follow this table) | `_sync_log()`, `main.gd:769-796`; `_redact_log_line()`, `main.gd:812-841` |
-| One-line status | emptied — the hand-off shows only the pass banner, so no draw flash of the seat that just ended survives into it | `message_label.text`, `main.gd:583-589` |
+| Hand area | no card views at all; one note `[ hand hidden — %s has not pressed READY ]` naming the incoming seat | `_rebuild_my_row()`, `main.gd:802-811` |
+| Hand area's own score line | blanked (the outgoing seat's `round / total` line does not linger) | `main.gd:810` |
+| Centre readouts | the pass banner only — the incoming seat's `Total / round so far` and its bust risk are both blanked, because both are read off a row that is hidden | `_refresh_center()`, `main.gd:770-776` |
+| HIT and STAY | disabled, so an over-eager press cannot act for the next player | `main.gd:675-680` |
+| Opponents row | the seat on the clock is never repeated there while its hand is on screen, and a seat whose hand is *not* on screen is listed face down | `_rebuild_opponents()`, `main.gd:692-704` |
+| Which hand the area would show | none: `-1` while the READY press is owed | `_hand_seat()`, `main.gd:818-826` |
+| The incoming player's card faces | never drawn outside the hand area: every human seat is face down in the row | `_hide_hand()`, `main.gd:829-835`, `main.gd:745-750` |
+| Event-log panel | every line already written is re-painted from the engine's own text against this frame, so a hidden seat's card faces print `a card` and the numbers that would name its hand are degraded (the rules follow this table) | `_sync_log()`, `main.gd:848-875`; `_redact_log_line()`, `main.gd:891-920` |
+| One-line status | emptied — the hand-off shows only the pass banner, so no draw flash of the seat that just ended survives into it | `message_label.text`, `main.gd:662-668` |
 
 READY is the only way through, and passing through it is what puts the hand on
-screen: `_on_ready()` clears the flag and re-renders (`main.gd:1025-1029`), after
+screen: `_on_ready()` clears the flag and re-renders (`main.gd:1104-1108`), after
 which the hand area draws that seat's cards and its `round / total` line
-(`main.gd:733-736`) and the centre readouts are filled in (`main.gd:698-699`).
+(`main.gd:812-815`) and the centre readouts are filled in (`main.gd:777-778`).
 
 **What a player can still see while the gate is on.** The scoreboard stays honest:
 every seat's name, running `Total` and status line (`in play`, `banked n`, `BUST`,
 plus the `+parachute` and `+OVERDRAW` markers) stay on their panels
-(`main.gd:649-663`); the *number* of cards in each face-down human hand is shown as
-`hidden (n)` (`main.gd:666-671`); bot rows are visible card for card
-(`main.gd:754-756`); and the round and deck counters are refreshed first
-(`main.gd:590-591`). The record — which the gate used to leave wide open — is now
+(`main.gd:728-742`); the *number* of cards in each face-down human hand is shown as
+`hidden (n)` (`main.gd:745-750`); bot rows are visible card for card
+(`main.gd:833-835`); and the round and deck counters are refreshed first
+(`main.gd:669-670`). The record — which the gate used to leave wide open — is now
 redacted while it is up. Each check below is about the frame being painted, not the
 engine: `state.log` is never mutated, so the CLI transcript (`§10`) stays
 byte-identical. `docs/images/05-hotseat-ready.png` is current with it: the five README
@@ -600,12 +605,12 @@ off the record while the device is in transit.
 
 **The gate is a display rule, enforced twice.** The action handlers now test the
 gate first and then the phase: `_on_hit()` returns the moment the gate is up
-(`_gate_on()`, `main.gd:934-935`), exactly as `_on_stay()` does (`main.gd:958-959`),
+(`_gate_on()`, `main.gd:1013-1014`), exactly as `_on_stay()` does (`main.gd:1037-1038`),
 and `refresh()` additionally disables the only two controls wired to them
-(`main.gd:596-601`, wiring at `main.gd:492-494`). The keyboard added by `§12.2` is a
+(`main.gd:675-680`, wiring at `main.gd:554-556`). The keyboard added by `§12.2` is a
 third route to those same handlers rather than a way around them: Space calls
 `_on_hit()` and Enter reaches `_on_stay()` only once the gate is down
-(`_accept_key()`, `main.gd:1288-1300`), so the tests above answer a key press exactly
+(`_accept_key()`, `main.gd:1374-1386`), so the tests above answer a key press exactly
 as they answer a click. A scripted press of a handler is also inert while the gate is
 up — which the UI smoke asserts directly, calling `_on_hit()` on a gated frame and
 checking the deck does not move, and pressing Space with the button's disabled flag
@@ -667,7 +672,7 @@ The argument is read as a seat index when it is one, and otherwise matched again
 Quoting is therefore **required** for a name containing a space — which in the CLI
 means every name, since `Human %d` and `Bot %d` are both two words — and
 **optional** for an index. A single-word name needs no quotes, and `seat_names()`
-does produce one, `You` on a one-human table (`main.gd:353-363`); no CLI seat name
+does produce one, `You` on a one-human table (`main.gd:415-425`); no CLI seat name
 is ever single-word (`cli_session.gd:377-381`).
 
 **Error behavior.** With no pending action the command is refused before the target
@@ -699,7 +704,7 @@ unknown command '2' — type 'help'
 
 The UI is not affected by any of this: its action prompt is one button per legal
 target, wired to the seat **index**, so a name never has to be typed
-(`main.gd:706-713`).
+(`main.gd:785-792`).
 
 ---
 
@@ -874,42 +879,44 @@ one.
 
 ### 12.1 What the menu remembers
 
-The four controls the menu offers — Players, Humans, Seed and Sound — carry over from
-one run to the next, in one `ConfigFile` at `user://overdraw.cfg` (`SETTINGS_PATH`,
-`main.gd:1101-1102`) whose single `[menu]` section holds exactly those four keys
-(`_save_menu_settings()`, `main.gd:1143-1149`). **START is what writes them**
-(`main.gd:322`): the values are read into the new game and stored in the same breath,
-so the file holds the settings of the last game the player chose to play.
+The five controls the menu offers — Players, Humans, Seed, Sound and Colorblind — carry
+over from one run to the next, in one `ConfigFile` at `user://overdraw.cfg`
+(`SETTINGS_PATH`, `main.gd:1181-1182`) whose single `[menu]` section holds exactly those
+five keys (`_save_menu_settings()`, `main.gd:1228-1235`). **START is what writes them**
+(`main.gd:384`): the values are read into the new game and stored in the same breath,
+so the file holds the settings of the last game the player chose to play. What the fifth
+one selects is `§13`; here it is only another remembered value.
 
 **No game state lives here.** Not the deck, not a score, not a phase — the engine keeps
 its one home in `GameState` (`§1`), and the file is written only by the frontend that
-built the menu. Reading it is the mirror of writing it: four controls and nothing else
-(`main.gd:1129-1137`), applied at `_ready()` (`main.gd:117-119`, last so a remembered
-"sound on" can reach the sound helper built just above it). A run that never reaches
+built the menu. Reading it is the mirror of writing it: five controls and nothing else
+(`main.gd:1209-1222`), applied at `_ready()` (`main.gd:158-160`, last so a remembered
+"sound on" can reach the sound helper built just above it, and a remembered "colorblind
+on" can reach the palette before the first table is built). A run that never reaches
 START writes nothing.
 
 Three tolerances, because the file sits in the user's own directory where a player, an
 editor or a half-finished write can reach it:
 
 * **A first run is unchanged.** With no file at all, every control keeps the value it
-  was built with — the defaults of `§1.1`: 3 seats (`main.gd:155`), 1 human, seed 0,
-  sound off. A file that is present but silent about one of the four keys is answered
-  the same way, key by key: what it does say still applies, and only the control it
-  does not mention keeps its default.
+  was built with — the defaults of `§1.1`: 3 seats (`main.gd:196`), 1 human, seed 0,
+  sound off, the shipped card faces. A file that is present but silent about one of the
+  five keys is answered the same way, key by key: what it does say still applies, and
+  only the control it does not mention keeps its default.
 * **An unusable value is no value.** Out of range clamps to what the control allows: a
   hand-edited `players=99` comes back as the 8 the seat spinner's own limit allows, and
   the human count becomes an option index and is clamped by hand
-  (`main.gd:1131-1132`), because `OptionButton.select()` out of range is an engine
+  (`main.gd:1211-1212`), because `OptionButton.select()` out of range is an engine
   error rather than a no-op — and clamped *before* the index is computed, since
   subtracting one from `INT64_MIN` wraps to the maximum and would land on the far end of
   the list. A value of the wrong type — `seed="abc"` — is dropped in favour of whatever
-  the control already shows (`_remembered_int()`, `main.gd:1219-1228`;
-  `_remembered_bool()`, `main.gd:1232-1234`), and so is a float too large for an integer
+  the control already shows (`_remembered_int()`, `main.gd:1305-1314`;
+  `_remembered_bool()`, `main.gd:1318-1320`), and so is a float too large for an integer
   to hold: `int()` of one wraps to `INT64_MIN` rather than saturating, which a `SpinBox`
   would read as its own minimum.
-* **A file not shaped like one is not read.** `_settings_text()` (`main.gd:1166-1194`)
+* **A file not shaped like one is not read.** `_settings_text()` (`main.gd:1252-1280`)
   inspects the text line by line before `ConfigFile` sees it, and answers "no file" for
-  anything a `save()` of these four keys could not have produced. That is not caution
+  anything a `save()` of these five keys could not have produced. That is not caution
   about the data but about the *output*: `ConfigFile.load` prints its own
   `ERROR: ConfigFile parse error …` for a value it cannot lex (a typed-in `seed=nine`),
   and `tools/check.sh` fails a GUI stage on any ERROR line in stderr — so an unreadable
@@ -917,16 +924,18 @@ editor or a half-finished write can reach it:
   falling back. One line shape needs the guard rather than the return code, because the
   engine prints before it returns on that too: a quoted value whose closing quote is
   escaped (`seed="abc\"`), a string that never ends (`_quote_is_escaped()`,
-  `main.gd:1203-1208`).
+  `main.gd:1289-1294`).
 
-**Sound is the one setting with two places it has to agree.** The remembered switch is
-applied by assigning the control, not by muting the helper directly, so the press
-handler runs and the two cannot disagree (`main.gd:1133-1137`).
+**Two settings have a second place they have to agree with.** Neither the mute state of
+the sound helper nor the palette a card face is built in lives on the switch itself, so
+the remembered value is applied by assigning the control rather than by writing to that
+other place: the press handler runs, and the two cannot disagree (`main.gd:1213-1217`,
+and the same four lines for Colorblind at `main.gd:1218-1222`).
 
 ### 12.2 The keyboard
 
 Two keys act on the table and one on the menu (`_unhandled_input()`,
-`main.gd:1263-1282`):
+`main.gd:1349-1368`):
 
 | Key | Table | Menu |
 |---|---|---|
@@ -935,14 +944,14 @@ Two keys act on the table and one on the menu (`_unhandled_input()`,
 
 **Space is never Enter's synonym.** Enter means *continue with what the screen is
 already offering*, and in that order: the READY gate, then NEXT ROUND at `ROUND_END`,
-then STAY (`_accept_key()`, `main.gd:1288-1300`) — the same three offers `refresh()`
+then STAY (`_accept_key()`, `main.gd:1374-1386`) — the same three offers `refresh()`
 puts on screen, tested against the same controls the mouse uses. Drawing a card is the
 one action on the table that cannot be taken back, so it keeps a key of its own.
 
 **Every route goes through a handler, never around one.** Space calls `_on_hit()`, the
-function the HIT button is wired to, so the gate test of `§9` (`main.gd:934-935`)
+function the HIT button is wired to, so the gate test of `§9` (`main.gd:1013-1014`)
 answers a key press as it answers a click; Enter banks through `_on_stay()`
-(`main.gd:958-959`). What that buys is assertible: on a gated frame with the HIT
+(`main.gd:1037-1038`). What that buys is assertible: on a gated frame with the HIT
 button's `disabled` flag forced off, Space leaves the deck and the log untouched
 (`scripts/tools/ui_smoke.gd`). The UI smoke also fires both keys on the four table
 states that matter — a live human turn, `ROUND_END`, a frame whose action button has
@@ -950,7 +959,7 @@ been asked for the focus, and behind the gate — and checks the menu's Enter ca
 start a game while the rules card is open.
 
 **A key belongs to whatever has focus — except on the table.** `_key_is_taken()`
-(`main.gd:1304-1319`) stands the layer down when the focused control has to answer the
+(`main.gd:1390-1405`) stands the layer down when the focused control has to answer the
 press itself: a visible and enabled `BaseButton`, which fires `pressed` on Space/Enter
 and — measured on Godot 4.8 — leaves the key unhandled, so answering it as well would
 act twice on one press; or a text field (`LineEdit`, `TextEdit`) that a player may be
@@ -958,13 +967,89 @@ typing a seed into. That rule could not stand on the table unmodified, because o
 desktop a click leaves the button it hit focused: a player who drew with HIT and then
 pressed Enter, meaning to bank, would find the focused HIT answering with a second
 draw. So the table's own four buttons are held out of the focus chain
-(`_big_button`, `main.gd:502-515`) and only the keys of this section can act for a
+(`_big_button`, `main.gd:564-577`) and only the keys of this section can act for a
 seat. Everything a player types into, and every button that names an opponent rather
 than taking a card back (the menu's, and an action-target button), stays focusable and
 keeps its own answer to the press. A *disabled* button is deliberately not on that
 list: it consumes nothing, so its key comes to this layer, which has no answer for it
 while the gate is up. A held key's echoes are dropped with it, so resting on Space
 cannot repeat a draw.
+
+---
+
+## 13. Card faces: colour, shape, and the colourblind-safe palette
+
+A card on screen is one `PanelContainer` whose background names its kind, with that
+kind's display text painted on top of it, and `make_card_view()` (`main.gd:612-642`) is
+the only thing that builds one — the hand area and a rival's row differ in size, not in
+palette. Colour therefore carries the whole of what a card *is* until the player reads
+the text, which is the part of the UI that an opt-in palette can fix without touching a
+rule.
+
+### 13.1 Two palettes, measured against each other
+
+The six faces that ship are `CARD_COLORS` (`main.gd:23-30`). The six the Colorblind
+switch selects are `CARD_COLORS_CB` (`main.gd:46-53`): the paper face `#f4f1e6` a
+number card has always had, and five of the eight Okabe-Ito colours (Okabe & Ito 2008),
+the qualitative set designed to stay separated for the two common red-green
+deficiencies. Three of that set go unused because this palette has six faces and not
+nine.
+
+The claim is measured, not quoted. Pushing each face through the Vienot, Brettel &
+Mollon 1999 dichromacy transforms and scoring the closest pair of the six in CIE76
+`delta-E` (`tests/test_ui_colorblind.gd` runs the same maths in GDScript, on the same
+two transforms):
+
+| Palette | worst pair, protanopia | worst pair, deuteranopia |
+|---|---:|---:|
+| `CARD_COLORS`, the default | 12.0 | 2.2 |
+| `CARD_COLORS_CB`, the safe set | 24.8 | 24.9 |
+
+Both rows' worst pair is the same two kinds — the bonus against the multiplier — and
+that pair is the defect this section exists for: `#5b8dd9` and `#9b6dd9` are one colour
+to a deuteranope, and a `delta-E` of about 10 is already "roughly the same colour". A
+face that separates from its neighbours is only half of readable, so the ink on it is
+chosen too: `_card_ink()` (`main.gd:650-653`) answers white for the one safe face dark
+text cannot survive (`#0072B2`, 3.2:1 against 5.2:1) and dark `#1b1e2b` for the rest,
+which leaves every face above the 3:1 large-text floor, and the paper and yellow faces
+above 12:1.
+
+### 13.2 A shape per kind, so colour is never the whole cue
+
+While the safe palette is in use, `make_card_view()` adds one `CardKindMark` overlay to
+each face its kind names in `CARD_MARKS` (`main.gd:60-66`, attached at
+`main.gd:635-639`): triangle for a bonus, diamond for the multiplier, square for an
+Anchor, disc for a Squall, cross for a Parachute. All five `Shape` values are used
+(`card_kind_mark.gd:22`), so five kinds get five different shapes, and the sixth kind is
+absent from the dict on purpose — a number card's face is its digits, so a plain face is
+what marks it.
+
+The mark is drawn rather than typeset: `Font.has_char` is false for ▲, ◆ and ● in the
+font Godot 4.8 builds in (measured), so a text glyph would render as a missing-glyph box
+wherever no symbol font is installed — the Web export included. `CardKindMark._draw()`
+(`card_kind_mark.gd:35-55`) hangs the shape off the top-right corner of the node's own
+rect, which the container sizes to the panel, so a mark follows a card widened to fit
+"Parachute"; it fills with the same ink as the text beside it, and ignores the mouse
+(`card_kind_mark.gd:31-32`) so the face's own tooltip still reaches the pointer.
+
+### 13.3 What the switch is, and what it leaves alone
+
+The Colorblind row is the menu's fifth control (`main.gd:208-209`), built unchecked
+(`_colorblind_toggle()`, `main.gd:361-365`) and wired to `_on_colorblind_toggled()`
+(`main.gd:371-374`), which sets the flag and, if a game is standing, calls `refresh()`.
+That is the whole mechanism: `refresh()` rebuilds every face through `make_card_view()`,
+so the table already on screen changes under the player's hand and a turn in progress is
+never left in the palette the player just opted out of. The flag is read in one place,
+`main.gd:615`, and the switch's value is written as the `colorblind` key (`main.gd:1234`)
+and read back through the same handler a press takes (`main.gd:1218-1222`) — `§12.1` is
+the file those two lines live in.
+
+**Off is the shipped UI.** With the switch off, a card view is the panel and the label
+it has always been, in the colours it has always had: no marker node exists, no face is
+remapped, and the palette is not consulted at all. What the safe palette reaches is the
+card face — not the buttons, which each say their own job in their label ("HIT (draw)",
+"STAY (bank)", READY, NEXT ROUND) and keep the colours of `_big_button()`
+(`main.gd:548-551`), and not the log, the titles or the pass banner, which are text.
 
 ---
 
@@ -1160,8 +1245,8 @@ byte-identical. `matchup` writes the same rows for its two seats (see `§11.2`).
 moment the game starts (`game_state.gd:64`) and the log is a command away: `new
 1 2 0` followed by `log 30` prints, e.g., `New game: Human 1, Bot 1, Bot 2 (seed
 1798618001)` (`cli_session.gd:939-946`) — and that seed then replays the deal.
-The GUI is the same story: its seed field takes `0` for random (`main.gd:161-162`)
-and passes it straight to the engine (`main.gd:324-327`), whose log line names the
+The GUI is the same story: its seed field takes `0` for random (`main.gd:202-203`)
+and passes it straight to the engine (`main.gd:386-389`), whose log line names the
 seed that was actually used. The field opens on whatever the menu was last set to
 (`§12.1`), so a GUI game meant to be replayed starts by typing the number in rather
 than leaving what the run found there. What a seed does **not** replay is a human's
