@@ -15,6 +15,27 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
 
+### Added
+
+- `CONTRIBUTING.md`, the human-facing route for a contributor who is not the
+  maintainer: how to point at a Godot 4.8 binary and why the first
+  `--headless --import` on a fresh clone is not optional, why GUT is vendored in
+  `addons/gut/` instead of being a submodule (the addon major tracks the engine
+  major), what each of the six `tools/check.sh` stages catches and that CI runs
+  the same script, and the four contracts a change can break quietly — the
+  engine stays pure and randomness stays in the engine, so a `file:line` move
+  fails only the citation stage; a `docs/RULES.md` cite is a claim about the
+  code and has to be re-derived in the PR that moved it; the CLI transcripts are
+  a byte-identity contract, with the reference md5 `docs/RULES.md` publishes and
+  the `sim`/`new`/`status` locks in `tests/test_cli_profiles.gd` behind it; and
+  `CHANGELOG.md` is the one file every PR touches, so a rebase collision there
+  is resolved by keeping all the bullets. The maintainers-only release path is
+  fixed in prose too (the Release body comes from the tag's own changelog
+  section; `releases/latest/download/` names never rot), and bug reports are
+  asked for a one-command repro, which is what lets a maintainer re-run a report
+  headlessly in a shipped binary with no engine installed. The long form stays
+  in `AGENTS.md`, which the file links rather than copies. (#82)
+
 ### Changed
 
 - The three commands that name a profile now read one vocabulary. `profile 1 r` and
@@ -29,7 +50,6 @@ Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
   command at 20000 seat-games (games × seats) because its two bounds are each per slot
   and their product — 10000 games of 8 seats — is four minutes of CPU inside one call.
   (#83)
-
 ### Continuous integration
 
 - The export presets are now a committed file instead of a workflow heredoc.
