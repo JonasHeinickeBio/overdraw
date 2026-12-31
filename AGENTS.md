@@ -521,9 +521,18 @@ Rules of thumb:
   (default `/tmp/opencode/shots/out`) as `1_menu.png` … `5_hotseat_ready.png` and
   prints `SHOTS_OK`, or `SHOTS_FAIL: <what>` when a table row has no height, rows
   overlap, or a frame came back with no pixels; commit them here renamed
-  `01-main-menu.png` … `05-hotseat-ready.png`, the names the README links. At a
-  given revision the capture is byte-stable across runs, so a re-capture that only
-  fixed one defect should leave the other four `cmp`-identical to what is committed.
+  `01-main-menu.png` … `05-hotseat-ready.png`, the names the README links.
+  **Byte stability is a within-environment claim, not a cross-day one.** At a given
+  revision, runs in one render environment reproduce the same PNGs (the 2026-12-30
+  capture double-ran byte-identical across all five), so inside that run-pair a
+  re-capture that fixed one defect leaves the other four `cmp`-identical. Across
+  days that expectation is false: the host's font and anti-aliasing state moved
+  between 2026-12-29 and 2026-12-30, and re-shooting frames the UI code had not
+  touched at all came back differing by thousands of pixels with the code-driven
+  pixel-delta at `(0, 0)` — environment drift, not a rendering of new work. So the
+  set has one baseline and it is the run it came from: recapture **all five** shots
+  from one double-run, commit them together, and put the five md5s in the commit
+  message, rather than replacing one frame against an older environment.
 - **AGENTS.md** (this file) — canonical for agents. Update it when commands,
   layout, versions or the gate change. It deliberately carries **no test, assert
   or file counts**: the live suite size moves with every merged PR and quoting it

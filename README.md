@@ -82,7 +82,7 @@ display, so it runs under Xvfb rather than in CI).
 | | |
 |:--:|:--:|
 | ![Main menu](docs/images/01-main-menu.png) | ![Round in progress](docs/images/02-round-table.png) |
-| **Main menu** — seats, humans, seed, then START. | **Mid-round table** — rival rows, bust risk, the log, your chips and your round total. |
+| **Main menu** — the Players, Humans, Seed and Sound rows, then START. | **Mid-round table** — rival rows, bust risk, the log, your chips and your round total. |
 | ![Action prompt](docs/images/03-action-prompt.png) | ![Hotseat hand-off](docs/images/05-hotseat-ready.png) |
 | **Action prompt** — a drawn Anchor waiting for a target: one button per live rival, plus Drop. | **Pass and play** — two humans on one device: the next player's hand stays hidden until they press READY. |
 | ![Win banner](docs/images/04-win-banner.png) | |
