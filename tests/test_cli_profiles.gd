@@ -31,8 +31,14 @@ extends GutTest
 const Session := preload("res://scripts/cli/cli_session.gd")
 
 const SEED := 42
-const USAGE := "usage: matchup <profileA> <profileB> <games 1-200> [seed 0 or positive]"
+## `MATCHUP_USAGE`, pinned as the string and not read from the constant: this is what
+## a reader of the refusal sees, so the test states it the way the terminal does.  It
+## spells the command's whole grammar — the flag and the export slot included — because
+## a refusal that hides two slots teaches the wrong command.
+const USAGE := ("usage: matchup <profileA> <profileB> [--runs] <games 1-200> "
+		+ "[seed 0 or positive] [csv|jsonl]")
 const SIM_USAGE := "usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]"
+const PROFILE_USAGE := "usage: profile <seat> <reckless|balanced|cautious|r|b|c>"
 
 
 # ---------------------------------------------------------------- helpers
@@ -167,8 +173,27 @@ func test_profile_needs_a_game_and_both_arguments() -> void:
 	assert_true(bare.contains("no game — use 'new 1 2' first"),
 			"no game is the same prose every other game command uses: %s" % bare)
 	var short := _table().run_line("profile 1")
-	assert_eq(short, "usage: profile <seat> <reckless|balanced|cautious>",
-			"a missing profile slot is a usage error: %s" % short)
+	assert_eq(short, PROFILE_USAGE, "a missing profile slot is a usage error: %s" % short)
+
+
+func test_profile_takes_the_same_letters_as_matchup_does() -> void:
+	## The third of the three profile commands.  `profile <seat>` had the same words-only
+	## asymmetry as `matchup`, and the same fix: `_profile_index` reads a letter wherever
+	## a profile is asked for, so the seat is handed the profile the letter names and the
+	## note prints the word.  A *multi*-letter token is still not a profile.
+	var s := _table()
+	var note := String(s.run_line("profile 1 r"))
+	assert_true(note.contains("Seat 1 (Bot 1) will play reckless (was balanced)"),
+			"the letter is the profile the word names: %s" % note)
+	assert_eq(s._profile_overrides.get(1, -1), Bot.Profile.RECKLESS, "and that is what is stored")
+	assert_true(String(_table().run_line("profile 2 B")).contains("will play balanced"),
+			"case-insensitive, like every other argument")
+	assert_true(String(_table().run_line("profile 3 c")).contains("will play cautious"),
+			"the third letter, which is the third profile")
+	var token := _table()
+	assert_true(String(token.run_line("profile 1 rb")).contains("bad profile"),
+			"a letters token names a table of seats, not a profile")
+	assert_eq(token._profile_overrides.size(), 0, "and nothing was stored behind the refusal")
 
 
 func test_profile_takes_a_quoted_seat_name_like_action_does() -> void:
@@ -194,6 +219,56 @@ func test_new_starts_a_clean_profile_sheet() -> void:
 
 
 # ---------------------------------------------------------------- matchup
+
+func test_the_matchup_letters_are_the_profile_letters() -> void:
+	## `ARG_WORDS` spells the three profile letters out as words, because a GDScript
+	## constant cannot call `String.split` on `PROFILE_LETTERS` to get them.  That
+	## literal is what lets the cmd splitter keep `matchup r b 3` as one command, so
+	## this is the pin that says it still means the same three profiles, in the same
+	## order, as the letters the parser reads.
+	var picks: Array = Session.ARG_WORDS["matchup"]
+	assert_eq(Session.PROFILE_LETTERS.length(), Session.PROFILE_WORDS.size(),
+			"one letter per profile, or the mapping below is a guess")
+	for i in range(Session.PROFILE_LETTERS.length()):
+		var letter := String(Session.PROFILE_LETTERS[i])
+		assert_true(picks.has(letter),
+				"'%s' is a PROFILE_LETTERS character, so matchup's slots accept it" % letter)
+		assert_eq(Session._profile_index(letter), i,
+				"and it names %s, the profile at index %d" % [Session.PROFILE_WORDS[i], i])
+
+
+func test_matchup_takes_a_profile_letter_in_either_slot() -> void:
+	## The asymmetry this closes: `sim`'s seats slot has taken `r`/`b`/`c` since PR #77
+	## while `matchup`'s two profile slots refused them, so `matchup r b 3 41 csv` was
+	## a usage error and `sim 3 rb 41` was a game.  A letter is an abbreviation of the
+	## word, not a fourth profile: the report is the same bytes either way, and it names
+	## the profiles by word because that is what the reader of a csv file groups by.
+	var lettered := String(Session.new().run_line("matchup r b 3 41 csv"))
+	assert_true(lettered.begins_with("matchup: 3 games"),
+			"the letters run the command: %s" % lettered.left(60))
+	assert_true(lettered.contains("A=reckless vs B=balanced"),
+			"the report spells the profiles out: %s" % lettered.left(60))
+	assert_eq(lettered, String(Session.new().run_line("matchup reckless balanced 3 41 csv")),
+			"a letter is the same run as the word it stands for")
+	assert_eq(String(Session.new().run_line("matchup R B 2 7")),
+			String(Session.new().run_line("matchup reckless balanced 2 7")),
+			"and the letter is case-insensitive like every other argument")
+	assert_true(String(Session.new().run_line("matchup r balanced 2 7")).contains(
+			"A=reckless vs B=balanced"), "one spelling of each is still one command")
+
+
+func test_matchup_refuses_what_names_no_profile() -> void:
+	## Widening the slot to a letter does not widen it to a letters *token*: `rb` is a
+	## two-seat table in `sim`'s grammar and nothing at all here, so it stays a refusal
+	## rather than a guess at which of the two the reader meant.  Each line gets its own
+	## session, because a `_fail` marks the session failed.
+	for line in ["matchup rb balanced 2 7", "matchup r rb 2 7", "matchup r x 2 7",
+			"matchup r 2 7", "matchup r b 2 7 TURBO", "matchup rbc rb 2 7"]:
+		var s := Session.new()
+		var out := String(s.run_line(line))
+		assert_eq(out, USAGE, "'%s' names no profile, so the full usage line: %s" % [line, out])
+		assert_true(s.failed, "'%s' counts as a failed command" % line)
+
 
 func test_matchup_accounts_for_every_game_it_ran() -> void:
 	## Wins per side plus the unfinished count have to add up to `games`: no win may
@@ -425,3 +500,122 @@ func test_a_profile_batch_is_reproducible_and_its_export_too() -> void:
 	assert_eq(a, b, "the same letters batch replays byte for byte")
 	assert_ne(a, Session.new().run_line("sim 5 cbrb 4242 csv"),
 			"a different table is a different run")
+
+
+# ---------------------------------------------------------------- glued seats slot
+
+func test_a_letters_token_still_sets_the_count_by_its_length() -> void:
+	## The NO-OP half of the cycling question, pinned so it stays a fact: a bare letters
+	## token is one seat per letter, *not* a pattern waiting for a bigger table.  `sim
+	## 5 rb 6` is five games of a two-seat table, seed 6, exactly as PR #77 shipped it —
+	## the seat count comes from the token's length and there is no second number to
+	## cycle into.  Only the glued form below adds an explicit count.
+	var letters := String(Session.new().run_line("sim 5 rb 6"))
+	assert_true(letters.contains(", 2 bots (rb) —"),
+			"two letters, two seats, whatever the game count says: %s" % letters.split("\n")[0])
+	assert_eq(String(Session.new().run_line("sim 5 2rb 6")), letters,
+			"`2rb` is the same table with its count spelled out")
+	assert_eq(Session._seats_slot("rb"), {"bots": 2, "pattern": "rb"},
+			"and the parse says so directly")
+
+
+func test_a_glued_seats_token_cycles_its_pattern() -> void:
+	## The form that was inexpressible before: a short pattern over a bigger table.
+	## `sim 12 5rb 7` is five seats — seat *i* runs letter *i mod length*, so `rb` over
+	## five seats is `rbrbr` — which is the same table as the longhand token, and the
+	## identity between the two is the proof that cycling is a spelling, not a rule.
+	var glued := String(Session.new().run_line("sim 3 5rb 7"))
+	assert_true(glued.contains(", 5 bots (rbrbr) —"),
+			"the report names the composition it built: %s" % glued.split("\n")[0])
+	assert_eq(glued, String(Session.new().run_line("sim 3 rbrbr 7")),
+			"`5rb` and `rbrbr` play the same five seats, head line included")
+	var thrice := String(Session.new().run_line("sim 2 3rb 7"))
+	assert_true(thrice.contains(", 3 bots (rbr) —"),
+			"a count bigger than the pattern repeats it: %s" % thrice.split("\n")[0])
+	# The export carries the same answer, so a csv reader never has to know which of
+	# the three forms produced the row.
+	var rows := String(Session.new().run_line("sim 2 4rb 7 jsonl")).split("\n")
+	var row: Dictionary = JSON.parse_string(String(rows[rows.size() - 1]))
+	assert_eq(row["profiles"], "rbrb", "each row records the cycled seats")
+	assert_eq((row["scores"] as Array).size(), 4, "four seats, four scores")
+	# A pattern longer than the count is the same rule read the other way: seat *i*
+	# still takes letter *i mod length*, so the extra letters are never reached.
+	assert_eq(String(Session.new().run_line("sim 2 2rbc 7")),
+			String(Session.new().run_line("sim 2 rb 7")),
+			"`2rbc` is two seats on `rb`, not three seats on a count of two")
+
+
+func test_the_seats_slot_reads_all_three_forms() -> void:
+	## `_seats_slot` is the one place that decides what the slot means, and the splitter
+	## asks it the same question (`_is_profile_token`), so the answers are pinned here,
+	## per form, rather than only through the report each one produces.
+	var cases := {
+		"3": {"bots": 3, "pattern": ""},  ## the rotation, as it always was
+		"rbcr": {"bots": 4, "pattern": "rbcr"},  ## one seat per letter
+		"5rb": {"bots": 5, "pattern": "rb"},  ## a count and a pattern that cycles
+		"8r": {"bots": 8, "pattern": "r"},  ## every seat on one profile
+		"5RB": {"bots": 5, "pattern": "rb"},  ## a glued token is case-insensitive too
+		"1rb": {"bots": 1, "pattern": "rb"},  ## bounds are the command's job, not this
+		"9rb": {"bots": 9, "pattern": "rb"},
+	}
+	for word in cases.keys():
+		assert_eq(Session._seats_slot(String(word)), cases[word],
+				"'%s' parses as %s" % [word, cases[word]])
+	# What is not a seats token at all: the command answers each with one usage line.
+	for word in ["", "rbx", "rb1", "turbo", "1rbx", "5rbcx", "csv"]:
+		assert_eq(Session._seats_slot(word), {}, "'%s' names no seats" % word)
+
+
+func test_a_glued_seats_token_out_of_seats_is_the_count_guard() -> void:
+	## The glued form inherits the seat guard rather than inventing its own: `1rb` is one
+	## seat and `9rb` is past the engine's table, and both are the plain range line the
+	## integer form already uses, with no game played behind them.
+	for line in ["sim 3 1rb 7", "sim 3 9rb 7", "sim 3 0rb 7"]:
+		var s := Session.new()
+		var out := String(s.run_line(line))
+		assert_eq(out, SIM_USAGE, "'%s' is out of seats: %s" % [line, out])
+		assert_true(s.failed, "'%s' is a failure" % line)
+	# A typo in the pattern part is the *other* line, the one that shows both forms.
+	var typo := Session.new()
+	var text := String(typo.run_line("sim 3 5rbx 7"))
+	assert_true(text.contains("rbcr"), "the both-forms line answers a typo: %s" % text)
+	assert_false(text.contains("games ("), "and no report behind it: %s" % text)
+
+
+# ---------------------------------------------------------------- volume guard
+
+func test_the_volume_cap_is_the_product_of_the_two_bounds() -> void:
+	## Each `sim` bound is per slot, so both can be satisfied by a command that still
+	## asks for eighty thousand games' worth of play (10000 × 8) — measured, 24000 of
+	## them take about 70 s of CPU, which is how a CI-side tool call hangs.  The cap is
+	## on the product, and `_within_volume` is that rule as a function so the boundary is
+	## an assertion instead of a minute of play.
+	assert_true(Session._within_volume(10000, 2), "10000 games × 2 seats is exactly 20000")
+	assert_false(Session._within_volume(10001, 2), "and the next game past it is refused")
+	assert_true(Session._within_volume(2500, 8), "2500 games on a full table is 20000")
+	assert_false(Session._within_volume(2501, 8), "20008 is past the cap")
+	assert_true(Session._within_volume(1, 8), "the smallest batch is inside it")
+	# `matchup` needs no guard of its own because its own ceiling is inside this one:
+	# `--runs` lifts the count, it is not a multiplier (see RUNS_FLAG).
+	assert_true(Session._within_volume(Session.MATCHUP_RUNS_MAX, 2),
+			"matchup's longest possible run is 4000 seat-games, inside the cap")
+
+
+func test_an_over_volume_sim_is_one_line_and_no_games() -> void:
+	## The refusal end to end: it is not a usage error (every number typed is in range
+	## on its own), so it names the product, the limit and the two ways to fix it, and it
+	## comes before the first game rather than after a long one.
+	var s := Session.new()
+	var out := String(s.run_line("sim 10000 8 7"))
+	assert_true(s.failed, "an over-volume sim fails the command")
+	assert_eq(out.split("\n").size(), 1, "one line, not a report and a complaint: %s" % out)
+	assert_false(out.contains("games ("), "no report behind it: %s" % out)
+	assert_true(out.contains("10000 games × 8 seats"), "the numbers typed are printed back: %s" % out)
+	assert_true(out.contains("20000"), "so is the limit: %s" % out)
+	# A command inside the cap plays normally, so the guard is not simply narrowing
+	# `sim` to a small batch: 10000 games of 2 seats is allowed (and this test does not
+	# play it — see the static check above for the boundary).
+	var ok := Session.new()
+	assert_true(String(ok.run_line("sim 12 8 7")).begins_with("sim: 12 games"),
+			"96 seat-games is inside the cap")
+	assert_false(ok.failed, "and it is not a failure")

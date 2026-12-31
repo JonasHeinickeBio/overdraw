@@ -55,19 +55,22 @@ commands:
   autoall                      bot-play every seat (human included), rounds too,
                                until the game is over
   profile <seat> <profile>     play that seat with the given bot profile
-                               (reckless|balanced|cautious) from its next decision
+                               (reckless|balanced|cautious, or its letter r|b|c)
+                               from its next decision
   matchup <profileA> <profileB> [--runs] <games> [seed] [fmt]
                                run N two-player bot games, A versus B, swapping
                                the dealer seat every game, and report the
-                               head-to-head; games is 1-200, or up to 2000 with
-                               --runs in front of it; fmt = csv|jsonl also
-                               prints per-game stats
+                               head-to-head; each profile is a word or its letter
+                               (r|b|c); games is 1-200, or up to 2000 with --runs
+                               in front of it; fmt = csv|jsonl also prints
+                               per-game stats
   sim <games> <bots|rbc> [seed] [fmt]
                                run N bot-only games, report results; the bots
                                slot is a seat count on the rotation (reckless,
-                               balanced, cautious) or one letter per seat, so
-                               rbcr is four seats; fmt = csv|jsonl also prints
-                               per-game stats
+                               balanced, cautious), one letter per seat (rbcr is
+                               four seats), or a count with a pattern that cycles
+                               (5rb is five seats alternating); fmt = csv|jsonl
+                               also prints per-game stats
   log [n]                      show last n log lines (default 15)
   json [on|off]                also print a machine-readable JSON line per command
   help                         this text
@@ -86,11 +89,12 @@ const COMMAND_WORDS := [
 ## argument is left out).  The one-shot splitter fills these before it lets the
 ## next command word start a new command, which is why `action drop` is one
 ## command — `drop` is the target — and not `action` followed by `drop`.
-## `sim` reserves a fourth slot for the optional export format (`csv`/`jsonl`),
-## a word that follows its three integer arguments — see EXPORT_WORDS.  Its second
-## slot is a profile-slot: an integer seat count, or a `r`/`b`/`c` letters token
-## naming every seat's profile (see `PROFILE_LETTERS`); the arity is unchanged.
-## `matchup` is in NUMERIC_ARGS: its two profile words are pinned by ARG_WORDS and
+## `sim` reserves a fourth slot for the optional export format (`csv`/`jsonl`), a word
+## that follows its three integer arguments — see EXPORT_WORDS.  Its second slot is a
+## profile-slot: an integer seat count, a `r`/`b`/`c` letters token naming every seat's
+## profile, or the two glued (`5rb`, five seats on a cycling pattern) — see
+## `PROFILE_LETTERS` and `_seats_slot`; all three forms keep the arity the same.
+## `matchup` is in NUMERIC_ARGS: its two profile slots are pinned by ARG_WORDS and
 ## the other slots are the optional `--runs` flag, the two integers and the optional
 ## export word, so a slot accepts an integer, a profile word or one of those words.
 ## `profile` is not numeric, like `action`: its first slot is a seat, and a name can
@@ -102,12 +106,12 @@ const ARG_MAX := {"new": 3, "sim": 4, "profile": 2, "matchup": 6, "log": 1,
 ## integer, so for these a command word always begins the next command:
 ## `sim 3 hit` is `sim 3` and then `hit`.  `action` is absent on purpose: its
 ## argument is a seat name, and a name can be any word, `drop` included.
-## `sim` is listed although its second slot may be a profile letters token and its
-## last an export word: the splitter accepts an integer, one of EXPORT_WORDS, or a
-## `PROFILE_LETTERS` token for it (see `_is_argument`).
-## `matchup` is listed for the same reason: two profile words (PROFILE_WORDS) then
-## the optional `--runs` flag, the integers `games` and `seed` and an optional export
-## word, so a slot accepts an integer or one of those words.
+## `sim` is listed although its second slot may be a profile letters token (`rbcr`, or
+## the glued `5rb`) and its last an export word: the splitter accepts an integer, one of
+## EXPORT_WORDS, or a plausible seats token for it (see `_is_argument`).
+## `matchup` is listed for the same reason: two profile slots (PROFILE_WORDS or a
+## PROFILE_LETTERS letter) then the optional `--runs` flag, the integers `games` and
+## `seed` and an optional export word, so a slot accepts an integer or one of those.
 const NUMERIC_ARGS := ["new", "sim", "matchup", "log"]
 
 ## Words `sim` and `matchup` accept in their optional export-format slot, after the
@@ -118,23 +122,39 @@ const NUMERIC_ARGS := ["new", "sim", "matchup", "log"]
 const EXPORT_WORDS := ["csv", "jsonl"]
 
 ## The three bot profiles, in `Bot.Profile` order, so an index in this list IS
-## the enum value (see `_profile_index`).  `profile` and `matchup` take these
-## words; `ARG_WORDS` uses them so an unrecognised word after `matchup` starts the
-## next command instead of being swallowed as its `games` slot.
+## the enum value (see `_profile_index`).  `profile` and `matchup` take these words
+## or the matching single `PROFILE_LETTERS` letter; `ARG_WORDS` uses them so an
+## unrecognised word after `matchup` starts the next command instead of being
+## swallowed as its `games` slot.
 const PROFILE_WORDS := ["reckless", "balanced", "cautious"]
 
-## The letters `sim`'s profile-slot accepts, indexed by `Bot.Profile`: seat *i* of
-## a letters token like `rrbc` runs the profile `PROFILE_LETTERS[profile]` — so
-## `r`=reckless, `b`=balanced, `c`=cautious, matching `PROFILE_WORDS` order.  A
-## profile-slot of only these letters names every seat directly (one seat per
-## letter, 2 through 8); any other token in that slot is the plain integer seat
-## count on the deterministic rotation.  `_is_letters` recognises such a token and
-## `_profile_letters` builds the same string from an override table, which is what
-## the export's `profiles` field holds.
+## The profile letters the CLI accepts, indexed by `Bot.Profile`: in a letters token
+## like `rrbc` seat *i* runs the profile `PROFILE_LETTERS[profile]` — so `r`=reckless,
+## `b`=balanced, `c`=cautious, matching `PROFILE_WORDS` order — and one of these letters
+## on its own names that profile wherever a profile is asked for, which is what makes
+## `profile 1 r`, `matchup r b 10` and `sim 10 rbc` the same three profiles spelled two
+## ways (see `_profile_index`).  `sim`'s seats slot is the one place a letters token
+## means more than one profile: a token of only these letters names every seat directly
+## (one seat per letter, 2 through 8), and the glued form `5rb` puts a seat count in
+## front of a pattern that then CYCLES across it — seat *i* on letter *i mod length*, so
+## `5rb` is `rbrbr` — which is how a short pattern reaches more seats than it spells.
+## Any other token in that slot is the plain integer seat count on the deterministic
+## rotation.  `_seats_slot` reads all three forms, `_is_letters` recognises the letters
+## one, and `_profile_letters` builds the same string back out of an override table,
+## which is what the export's `profiles` field holds.
 const PROFILE_LETTERS := "rbc"
 ## The longest profile letters token `sim` accepts — one letter per seat, and the
-## engine seats run out at 8 (`new` allows 2–8 players).
+## engine seats run out at 8 (`new` allows 2–8 players).  A glued seats token is
+## measured by its pattern part here, and the count in front of it has the same cap.
 const PROFILE_LETTERS_MAX := 8
+
+## The most work one `sim` command may ask for, as games × seats.  `games` and the
+## seat count are each bounded on their own (1–10000 and 2–8), and their product used
+## to reach 80000 seat-games in one command — measured on 4.8, 24000 of them take about
+## 70 s of CPU, long enough to hang whatever CI tooling ran the command.  `matchup`
+## needs no such check: `--runs` lifts its count ceiling instead of multiplying it (see
+## RUNS_FLAG), so the largest run that command takes is 2000 games × 2 seats = 4000.
+const MAX_SEAT_GAMES := 20000
 
 ## The flag that raises `matchup`'s per-command game ceiling.  `games` accepts
 ## 1..`MATCHUP_MAX_GAMES` (200) on its own; given `--runs` in the slot before it,
@@ -150,11 +170,14 @@ const MATCHUP_RUNS_MAX := 2000
 
 ## The line `_cmd_matchup` refuses with: the same one for a slot that names no
 ## profile, a count below 1, a negative seed and an unknown export word, so there is
-## one message to match in the tests and at the terminal.  `1-200` is the ceiling on
-## the positional count; a run above it is refused with the flag named (RUNS_FLAG),
+## one message to match in the tests and at the terminal.  It spells the whole grammar
+## the way HELP and the README table show it — `[--runs]` in front of the count, the
+## export format last — because a refusal that lists three slots for a command with
+## six teaches the reader to leave two of them out.  `1-200` is the ceiling on the
+## positional count; a run above it is refused with the flag named (RUNS_FLAG),
 ## because the bare range no longer says what to do about the number typed.
-const MATCHUP_USAGE := ("usage: matchup <profileA> <profileB> <games 1-200> "
-		+ "[seed 0 or positive]")
+const MATCHUP_USAGE := ("usage: matchup <profileA> <profileB> [--runs] <games 1-200> "
+		+ "[seed 0 or positive] [csv|jsonl]")
 
 ## Commands whose argument has to be one of a fixed set of words.  Without this
 ## `json` has one free-form slot and eats whatever follows it, so
@@ -163,11 +186,14 @@ const MATCHUP_USAGE := ("usage: matchup <profileA> <profileB> <games 1-200> "
 ## continue a `json` command.
 ## `profile` is absent on purpose: its first slot is a seat, which may be a name,
 ## so both of its slots are free-form (like `action`'s).
-## `matchup` takes its two profile words plus the optional export format and the
-## optional `--runs` flag (its integers are handled by NUMERIC_ARGS), so a slot
-## accepts an integer or one of these words (see `_is_argument`).
+## `matchup` takes its two profile words and their three letters plus the optional
+## export format and the optional `--runs` flag (its integers are handled by
+## NUMERIC_ARGS), so a slot accepts an integer or one of these words (see
+## `_is_argument`).  The letters are spelled out rather than derived from
+## `PROFILE_LETTERS` because a constant cannot call `String.split`;
+## `test_the_matchup_letters_are_the_profile_letters` keeps the two in step.
 const ARG_WORDS := {"json": ["on", "off"],
-	"matchup": PROFILE_WORDS + EXPORT_WORDS + [RUNS_FLAG]}
+	"matchup": PROFILE_WORDS + ["r", "b", "c"] + EXPORT_WORDS + [RUNS_FLAG]}
 
 ## Commands that read or change the current game, so they print a JSON line when
 ## `json` mode is on.  `help`, `json`, `sim`, `matchup` and the quit words are meta
@@ -562,12 +588,14 @@ func _cmd_profile(parts: Array) -> void:
 	## is read on every decision (`_bot_turn` passes `_profile_overrides` to
 	## `_bot_for`), so it takes effect from that seat's next decision rather than
 	## undoing anything already on the table, and `_cmd_new` clears it with the game
-	## it belonged to.
+	## it belonged to.  The profile is spelled either way `_profile_index` reads one —
+	## the word, or its `PROFILE_LETTERS` letter — which is the same vocabulary
+	## `matchup`'s two profile slots and `sim`'s seats slot take.
 	if state == null:
 		_fail("no game — use 'new 1 2' first")
 		return
 	if parts.size() < 3:
-		_fail("usage: profile <seat> <reckless|balanced|cautious>")
+		_fail("usage: profile <seat> <reckless|balanced|cautious|r|b|c>")
 		return
 	var seat := _seat_index(state.players, String(parts[1]))
 	if seat < 0 or seat >= state.players.size():
@@ -591,11 +619,12 @@ func _cmd_profile(parts: Array) -> void:
 
 func _cmd_sim(parts: Array) -> void:
 	var games := _int_arg(parts, 1, 10)
-	# Slot 2 is a profile-slot: either an integer seat count (the seats then run
-	# the deterministic rotation `_bot_for` gives them) or a letters token naming
-	# every seat directly, one PROFILE_LETTERS character each — `rbcr` is four
-	# seats: reckless, balanced, cautious, reckless.  Lowercased once, because
-	# every other CLI argument is case-insensitive too.
+	# Slot 2 is a profile-slot: an integer seat count (the seats then run the
+	# deterministic rotation `_bot_for` gives them), a letters token naming every seat
+	# directly, one PROFILE_LETTERS character each — `rbcr` is four seats: reckless,
+	# balanced, cautious, reckless — or the two glued, `5rb`, a seat count in front of
+	# a pattern that cycles across it (five seats: r, b, r, b, r).  Lowercased once,
+	# because every other CLI argument is case-insensitive too.
 	var slot := String(parts[2]).to_lower() if parts.size() > 2 else ""
 	var seed_val := _int_arg(parts, 3, 0)
 	# Optional 4th argument (a word, so it is taken as-is): the export format.
@@ -604,26 +633,41 @@ func _cmd_sim(parts: Array) -> void:
 		_fail("usage: sim <games 1-10000> <bots 2-8> [seed] [csv|jsonl]")
 		return
 	var overrides := {}
-	var bots := _int_arg(parts, 2, 3)
-	if _is_letters(slot):
-		# One seat per letter, each on the profile that letter names, so a batch of
-		# `sim 300 rrbc 7` compares three reckless seats against one balanced and
-		# one cautious without a second command.  `bots` (= the length) still has to
-		# clear the 2..8 seat guard below, which is what rejects a lone `r`.
-		bots = slot.length()
+	var seats := _seats_slot(slot)
+	# An empty slot parses to nothing at all, which is why the integer read below is
+	# still the fallback: `sim 12` is twelve games on three seats, as it always was.
+	var bots := int(seats.get("bots", _int_arg(parts, 2, 3)))
+	var pattern := String(seats.get("pattern", ""))
+	if not pattern.is_empty():
+		# Both letters forms land here: a plain token (count = length, pattern = the
+		# token) and the glued one (count given, pattern cycling).  So a batch of
+		# `sim 300 rrbc 7` compares three reckless seats against one balanced and one
+		# cautious without a second command, and `sim 300 6rrbc 7` runs that pattern
+		# over six seats.  `bots` still has to clear the 2..8 guard below, which is
+		# what rejects a lone `r` and an over-long count alike.
 		for i in range(bots):
-			overrides[i] = PROFILE_LETTERS.find(slot[i])
-	elif not slot.is_empty() and not slot.is_valid_int() and not EXPORT_WORDS.has(slot):
-		# Neither kind the slot takes: a typo like `rbx` or `turbo`.  One clean
-		# error naming both forms, instead of falling back to the default 3 seats
-		# and reporting a game the reader did not ask for.  (`csv`/`jsonl` here is
-		# the export word in the wrong slot, which the positional read below has
+			overrides[i] = PROFILE_LETTERS.find(pattern[i % pattern.length()])
+	elif seats.is_empty() and not slot.is_empty() and not EXPORT_WORDS.has(slot):
+		# Neither kind the slot takes: a typo like `rbx` or `turbo`.  (`seats` is empty
+		# only when the token is no form the slot accepts, which includes an integer,
+		# so the old `is_valid_int()` test is implied and need not be repeated here.)
+		# One clean error naming both forms, instead of falling back to the default 3
+		# seats and reporting a game the reader did not ask for.  (`csv`/`jsonl` here
+		# is the export word in the wrong slot, which the positional read below has
 		# always ignored; it is not this command's business to reinterpret.)
 		_fail("usage: sim <games 1-10000> <bots 2-8 or profiles like rbcr> "
 				+ "[seed] [csv|jsonl]")
 		return
 	if games < 1 or games > 10000 or bots < 2 or bots > 8 or seed_val < 0:
 		_fail("usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]")
+		return
+	if not _within_volume(games, bots):
+		# Past the per-slot guards, and the run would still be a product of the two:
+		# 10000 games of 8 seats is 80000 games' worth of play in one command.  Named
+		# as its own refusal because `usage:` would tell the reader nothing — every
+		# number they typed is individually in range.
+		_fail(("sim: %d games × %d seats is over the %d seat-games per command — "
+				+ "fewer games or fewer seats") % [games, bots, MAX_SEAT_GAMES])
 		return
 	# Seed every game off a single base so the N games in one run all differ, and
 	# refuse a negative seed above: game i is seeded `base + i`, so a base below
@@ -678,6 +722,10 @@ func _cmd_matchup(parts: Array) -> void:
 	## `sim`, so the session's current game (if there is one) is untouched, and
 	## `csv`/`jsonl` prints the same per-game tail `sim` does (see `_export_block`),
 	## one row per game, so a long run can be plotted instead of read off five lines.
+	## Each profile slot takes either spelling `_profile_index` reads — the word or
+	## the letter, so `matchup r b 10` and `matchup reckless balanced 10` are the same
+	## command, which is what makes the three profile commands symmetric.  A multi-
+	## letter token (`rb`) is not a profile, and stays a refusal.
 	var prof_a := _profile_arg(parts, 1)
 	var prof_b := _profile_arg(parts, 2)
 	# `--runs` sits in front of the count and lifts the ceiling on it (see
@@ -1039,8 +1087,8 @@ static func _is_argument(word: String, slots: int, numeric: bool,
 static func _is_profile_token(word: String) -> bool:
 	## Whether an open `sim` slot may hold `word`: anything that could be a profile
 	## slot entry rather than the next command — a short word that is not one of
-	## `COMMAND_WORDS`.  That is deliberately wider than `_is_letters`, which only
-	## accepts the valid form: grouping a typo like `rbx` with the command is what
+	## `COMMAND_WORDS`.  That is deliberately wider than `_seats_slot`, which only
+	## accepts the valid forms: grouping a typo like `rbx` with the command is what
 	## lets `_cmd_sim` answer it with the one usage error it deserves, where leaving
 	## it to the splitter would play a default 3-bot game and then report a bogus
 	## command.  A real command word is never swallowed, so `sim 3 hit` still groups
@@ -1049,13 +1097,78 @@ static func _is_profile_token(word: String) -> bool:
 		return false
 	if COMMAND_WORDS.has(word.to_lower()):
 		return false
-	return word.is_valid_identifier()
+	var lower := word.to_lower()
+	if lower.is_valid_identifier():
+		return true
+	# The glued seats form (`5rb`) is the one shape the slot takes that is not an
+	# identifier, because it starts with its digit count.  A typo of the same shape
+	# (`5rbx`) belongs with the command for the same reason `rbx` does, so the test
+	# here is the shape rather than `_seats_slot`'s stricter answer: digits, then a
+	# word.  Left out, the splitter would break the line and `_cmd_sim` never gets
+	# to refuse the token it was actually typed.  The length cap above is shared by
+	# both forms: eight characters is eight seats spelled out, and the count part of
+	# a glued token only ever has to reach that same 8.
+	var at := _leading_digits(lower)
+	return at > 0 and at < lower.length() and lower.substr(at).is_valid_identifier()
+
+
+static func _leading_digits(word: String) -> int:
+	## How many characters at the front of `word` are digits: the split point of a
+	## glued seats token (`5rb` → 1), which both `_seats_slot` (what the slot means)
+	## and `_is_profile_token` (which command the word belongs to) have to agree on.
+	## Assumes `word` is already lower-cased.
+	var n := 0
+	while n < word.length() and word[n] >= "0" and word[n] <= "9":
+		n += 1
+	return n
+
+
+static func _seats_slot(word: String) -> Dictionary:
+	## What `sim`'s seats slot holds, as `{"bots": int, "pattern": String}`, the
+	## pattern empty when the seats are left on the rotation:
+	##   `3`     three seats on the deterministic rotation `_bot_for` gives them;
+	##   `rbcr`  one seat per letter, so the count is the token's length;
+	##   `5rb`   five seats on a pattern that CYCLES — seat *i* runs letter
+	##           *i mod length*, so five seats are `rbrbr`, which is how a short
+	##           pattern reaches a bigger table than it spells out.
+	## An empty dict for a token that is none of these (`rbx`, `turbo`, ``), which
+	## `_cmd_sim` refuses with its usage line; the seat count it returns is not
+	## bounds-checked here, so `1rb` and `9rb` reach the command's own 2..8 guard.
+	## Static because the splitter asks the same question about an open slot before
+	## the command runs (see `_is_profile_token`).  The count goes *first*, which is
+	## what keeps a trailing digit (`rb1`) a typo rather than a second spelling.
+	var lower := word.to_lower()
+	if lower.is_empty():
+		return {}
+	if _is_letters(lower):
+		return {"bots": lower.length(), "pattern": lower}
+	if lower.is_valid_int():
+		return {"bots": lower.to_int(), "pattern": ""}
+	var at := _leading_digits(lower)
+	if at == 0:
+		return {}  # no count in front of it: not the glued form
+	var pattern := lower.substr(at)
+	if not _is_letters(pattern):
+		return {}  # digits then letters that name no profile
+	return {"bots": lower.substr(0, at).to_int(), "pattern": pattern}
+
+
+static func _within_volume(games: int, seats: int) -> bool:
+	## Whether one batched command asks for at most `MAX_SEAT_GAMES` games' worth of
+	## play — `sim`'s two per-slot bounds multiplied, which is what decides how long
+	## the command runs.  Asked with the numbers rather than checked inside the loop,
+	## so the boundary is a test: the largest batch the cap allows would cost about
+	## a minute of CPU, which no test suite should spend.
+	return games * seats <= MAX_SEAT_GAMES
 
 
 static func _is_letters(word: String) -> bool:
-	## Whether `word` is a profile letters token for `sim`'s profile-slot: at least
-	## one character, and every character one of `PROFILE_LETTERS` (case-insensitive,
-	## like every other CLI argument).  See `PROFILE_LETTERS` for the mapping.
+	## Whether `word` is a profile letters token: at least one character, and every
+	## character one of `PROFILE_LETTERS` (case-insensitive, like every other CLI
+	## argument).  This is `sim`'s seats slot in the one-letter-per-seat form, and the
+	## pattern part of its glued form (`_seats_slot`) — a single letter on its own also
+	## names one profile wherever a profile is asked for (see `_profile_index`).  See
+	## `PROFILE_LETTERS` for the mapping.
 	var lower := word.to_lower()
 	if lower.is_empty():
 		return false
@@ -1148,7 +1261,22 @@ static func _profile_index(word: String) -> int:
 	## The `Bot.Profile` a word names, as its index in PROFILE_WORDS (which is in
 	## that enum's declaration order, so the index *is* the value), or -1 when the
 	## word is not a profile.  Case-insensitive, like every other CLI argument.
-	return PROFILE_WORDS.find(word.to_lower())
+	## Both spellings of a profile are accepted on purpose: the word, and the single
+	## letter `PROFILE_LETTERS` maps to the same enum value.  That makes the three
+	## commands that name a profile symmetric — `sim`'s seats slot has taken letters
+	## since PR #77, and `profile <seat> r` and `matchup r b 10` now read the same
+	## way — and the choice is *not* extended to a letters token here: `rb` is a table
+	## of two seats, not a profile, so it stays -1 and `matchup` refuses it.
+	var lower := word.to_lower()
+	var at := PROFILE_WORDS.find(lower)
+	if at >= 0:
+		return at
+	# Exactly one character, because `String.find` is a *substring* search: without the
+	# length guard `rbc` would read as the `r` at position 0.  A letters token of more
+	# than one seat is `sim`'s seats slot, never a profile.
+	if lower.length() != 1:
+		return -1
+	return PROFILE_LETTERS.find(lower)
 
 
 static func _profile_arg(parts: Array, idx: int) -> int:
