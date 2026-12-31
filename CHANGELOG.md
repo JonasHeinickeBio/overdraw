@@ -13,7 +13,33 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
+
+## [0.2.5] - 2026-12-31
+
+Tag `v0.2.5`; PRs #75–#79. Shipped as `overdraw.x86_64`, `overdraw.exe` and
+`overdraw.console.exe`, each with its `.sha256`, plus `overdraw-web-v0.2.5.zip` and
+the version-free `overdraw-web.zip` alias with its sidecar, exported with the
+**Godot 4.8** release templates and published to GitHub Pages.
+
+The headline is that the release grew a second platform and stopped announcing
+itself with boilerplate. The job that builds the Linux binary now exports a Windows
+pair too, proves those bytes on a host that cannot run them — the embedded pack's
+file table, entry by entry, against the Linux binary it just played — and then boots
+the export under wine and plays the same fixed-seed session; and the GitHub Release
+body became the tag's own changelog section instead of the constant usage text every
+previous tag shipped. The CLI moved the same way: `sim` can name its seats with a
+letters word, `matchup` gained the per-game export tail and a `--runs` ceiling lift,
+and every exported row now names the profiles that ran it. The README's export
+section became the schema it publishes, and the five screenshots were re-shot from
+one build so the set shares a single render environment.
+
+Two PRs in this range carry no bullets of their own, because both corrected prose
+rather than changing behaviour. One scoped the screenshots' byte stability to the
+render environment that produced it and fixed the #75 bullet below, which credited
+the menu's **Sound** row to #72 when #33 shipped it (#78); the other settled the two
+docs defects that re-capture had reported — the README's under-described menu
+caption, and a rulebook hedge about a frame the re-shoot had already refreshed (#79).
 
 ### Added
 
@@ -630,7 +656,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.4...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.5
 [0.2.4]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.4
 [0.2.3]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.3
 [0.2.2]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.2
