@@ -13,7 +13,27 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 ## [Unreleased]
 
-Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
+Changes merged to `main` after the `v0.2.6` tag, not yet in a release.
+
+## [0.2.6] - 2026-12-31
+
+Tag `v0.2.6`; PRs #81–#84. Shipped as `overdraw.x86_64`, `overdraw.exe` and
+`overdraw.console.exe`, each with its `.sha256`, plus `overdraw-web-v0.2.6.zip` and
+the version-free `overdraw-web.zip` alias with its sidecar, exported with the
+**Godot 4.8** release templates and published to GitHub Pages.
+
+The headline is the first thing in this range a player sees rather than a builder:
+an opt-in colourblind-safe card palette, with a corner shape per special kind so
+colour is never the only cue, and the same build goes to the browser, so the Pages
+link carries it too. The rest of the range is the house around the game. The three
+release presets left the workflow heredoc and became a committed file, which makes a
+local export the same command the release job runs and a preset change a reviewable
+diff. One vocabulary now names a profile in every CLI slot that takes one, so the
+letters that already worked in `sim` work in `profile` and `matchup` as well. And
+`CONTRIBUTING.md` exists, writing down the six-stage gate, the byte-identity contract
+behind the CLI transcripts, and the rule that a `CHANGELOG.md` rebase collision is
+resolved by keeping all the bullets — the rule this very batch had to follow, since
+all four of its PRs landed a bullet here.
 
 ### Added
 
@@ -62,6 +82,7 @@ Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
   command at 20000 seat-games (games × seats) because its two bounds are each per slot
   and their product — 10000 games of 8 seats — is four minutes of CPU inside one call.
   (#83)
+
 ### Continuous integration
 
 - The export presets are now a committed file instead of a workflow heredoc.
@@ -74,8 +95,8 @@ Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
   `; PRESET BEGIN/END` lines whose only job was to let `docs/BUILD.md`'s
   awk-and-sed recipe cut it back out of the YAML: a local export is now the same
   command the release job runs, and a preset change is a diff of the preset. The
-  step that wrote it became `Check export presets`, which fails before the
-  templates are downloaded if the file is missing or no longer carries the three
+  step that wrote it became `Check export presets`, which fails the run before any
+  of the three exports start if the file is missing or no longer carries the three
   names the export steps match on. The rewrite risk that does exist — opening the
   editor's Export tab, which the headless commands do not touch (md5 held across
   an import and three exports on 4.8) — is documented as "do not commit incidental
@@ -722,7 +743,8 @@ templates (no browser build yet).
 - The shipped `sha256` asset now verifies where it is downloaded (hashed by bare
   filename, and checked in the smoke step). (#10)
 
-[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.5...HEAD
+[unreleased]: https://github.com/JonasHeinickeBio/overdraw/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.6
 [0.2.5]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.5
 [0.2.4]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.4
 [0.2.3]: https://github.com/JonasHeinickeBio/overdraw/releases/tag/v0.2.3
