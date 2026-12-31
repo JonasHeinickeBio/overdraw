@@ -118,13 +118,14 @@ existed, to extract the Linux and Web members and throw the rest away. Only two 
 twelve `windows_*` members are extracted — `windows_release_x86_64.exe` (104,544,768
 bytes on disk, 37,350,836 of them inside the tpz) and
 `windows_release_x86_64_console.exe` (193,225) — and the step that fetches the archive
-and unpacks Linux + Web + Windows + `version.txt` prints its own number:
-**12 s**, of which the step's own timer says **6 s** is the unzip. Measured in the
-dispatch run of 2026-12-30, step windows from the job log:
+and unpacks Linux + Web + Windows + `version.txt` prints its own numbers — 13 s for the
+step, **5 s** of it the unzip, 746,361,651 bytes of templates installed for the three
+platforms. Measured in the dispatch run of 2026-12-30 that shipped this shape, step
+windows from the job log:
 
 | Step | Time |
 | --- | --- |
-| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip, 5 s of it unzip) | 13 s |
+| Install Linux, Windows and Web export templates (1.35 GB fetch + unzip) | 13 s |
 | Export Linux/X11 | 3 s |
 | **Export Windows Desktop** | **3 s** |
 | **Verify Windows export** (PE + pack, against the Linux binary) | <1 s |
