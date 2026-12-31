@@ -141,8 +141,11 @@ frontends read public state (`players`, `phase`, `current`, `deck`, `log`,
 
 - **No secrets, nothing to configure.** No API keys, no `.env`, no network access
   at runtime. `.gitignore` blocks `.env*`, `*.pem`, `*.key`, `.godot/`, `build/`,
-  `dist/`; `export_presets.cfg` is ignored too, so an export preset you create
-  locally is not versioned.
+  `dist/`. `export_presets.cfg` is **not** ignored: it is committed as the single
+  source of truth for the three release presets and the release job exports
+  straight from it, so a preset change is a reviewed diff — but the editor's Export
+  tab can rewrite it, so never commit churn you did not export and test
+  (`docs/BUILD.md`).
 - The only machine-specific fact is where the Godot binary lives → `$GODOT`
   (honoured by both `overdraw` and `tools/check.sh`), else `godot`/`godot4` on
   `PATH`.
@@ -514,7 +517,7 @@ Rules of thumb:
   nothing outside this repository may be cited in `file:line` form, since the
   checker can only resolve what is in the tree.
 - **docs/BUILD.md** — how to build an exported binary (the export presets are
-  generated, never committed).
+  committed in `export_presets.cfg`, which is what the release job exports from).
 - **docs/images/** — the README screenshots. `.gdignore` keeps them out of the
   import pass and the exported build; `scripts/tools/capture_shots.gd` regenerates
   them, which needs a display (see Common Pitfalls). It writes `$SHOTS_OUT`

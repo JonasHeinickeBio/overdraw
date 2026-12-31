@@ -118,13 +118,12 @@ jobs:
       - name: Import project
         run: godot --headless --editor --quit --path .
 
-      # export_presets.cfg is gitignored on purpose (the editor rewrites it with
-      # machine-local paths), so the presets are generated here instead of
-      # committed. This block is the single source of truth; docs/BUILD.md shows
-      # how to extract it for a local build. The ';' markers are the only comment
-      # style Godot's preset parser accepts, and the extract step drops them.
-      # preset.1 is the browser build: the option names below are the ones Godot
-      # 4.8's web export plugin reads (platform/web/export/export_plugin.cpp),
+      # The three presets live in the committed export_presets.cfg, so a local
+      # export and a CI export are the same command against the same file. Every
+      # export_path in it is relative (build/…, export/web/…), which is what makes
+      # committing it safe: there is no machine-local byte to leak into a build.
+      # preset.1 is the browser build: the option names in that file are the ones
+      # Godot 4.8's web export plugin reads (platform/web/export/export_plugin.cpp),
       # and thread_support=false selects the web_nothreads_* template so the
       # page runs on plain static hosting without COOP/COEP headers.
       # preset.2 is the Windows build, and its option names are the ones
@@ -136,136 +135,20 @@ jobs:
       # without it — and this project's shipped asset is also its agent CLI.
       # codesign/enable=false is the honest default: there is no certificate on a
       # CI runner, so the asset ships unsigned and SmartScreen will warn.
-      - name: Write export preset
+      - name: Check export presets
         run: |
-          cat > export_presets.cfg <<'CFG'
-          ; PRESET BEGIN
-          [preset.0]
-
-          name="Linux/X11"
-          platform="Linux/X11"
-          runnable=true
-          advanced_options=false
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter="tests/*,addons/gut/*"
-          export_path="build/overdraw.x86_64"
-          patches=PackedStringArray()
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          script_export_mode=2
-
-          [preset.0.options]
-
-          custom_template/debug=""
-          custom_template/release=""
-          debug/export_console_wrapper=1
-          binary_format/embed_pck=true
-          texture_format/s3tc_bptc=true
-          texture_format/etc2_astc=false
-          binary_format/architecture="x86_64"
-          ; PRESET END
-
-          ; PRESET BEGIN
-          [preset.1]
-
-          name="Web"
-          platform="Web"
-          runnable=true
-          advanced_options=false
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter="tests/*,addons/gut/*"
-          export_path="export/web/index.html"
-          patches=PackedStringArray()
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          script_export_mode=2
-
-          [preset.1.options]
-
-          custom_template/debug=""
-          custom_template/release=""
-          variant/extensions_support=false
-          variant/thread_support=false
-          vram_texture_compression/for_desktop=true
-          vram_texture_compression/for_mobile=false
-          html/export_icon=true
-          html/custom_html_shell=""
-          html/head_include=""
-          html/canvas_resize_policy=2
-          html/focus_canvas_on_start=true
-          html/experimental_virtual_keyboard=false
-          progressive_web_app/enabled=false
-          progressive_web_app/offline_page=""
-          progressive_web_app/display=1
-          progressive_web_app/orientation=0
-          progressive_web_app/icon_144x144=""
-          progressive_web_app/icon_180x180=""
-          progressive_web_app/icon_512x512=""
-          progressive_web_app/background_color=Color(0, 0, 0, 1)
-          ; PRESET END
-
-          ; PRESET BEGIN
-          [preset.2]
-
-          name="Windows Desktop"
-          platform="Windows Desktop"
-          runnable=true
-          advanced_options=false
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter="tests/*,addons/gut/*"
-          export_path="build/overdraw.exe"
-          patches=PackedStringArray()
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          script_export_mode=2
-
-          [preset.2.options]
-
-          custom_template/debug=""
-          custom_template/release=""
-          debug/export_console_wrapper=2
-          debug/export_debug_symbols=0
-          binary_format/embed_pck=true
-          texture_format/s3tc_bptc=true
-          texture_format/etc2_astc=false
-          shader_baker/enabled=false
-          binary_format/architecture="x86_64"
-          codesign/enable=false
-          codesign/timestamp=true
-          codesign/digest_algorithm=1
-          codesign/description=""
-          codesign/custom_options=PackedStringArray()
-          application/modify_resources=true
-          application/icon=""
-          application/console_wrapper_icon=""
-          application/icon_interpolation=4
-          application/file_version=""
-          application/product_version=""
-          application/company_name=""
-          application/product_name=""
-          application/file_description=""
-          application/copyright=""
-          application/trademarks=""
-          application/export_angle=0
-          application/export_d3d12=0
-          application/d3d12_agility_sdk_multiarch=true
-          ; PRESET END
-          CFG
+          # Fail here rather than three steps later inside the exporter: a missing
+          # file or a renamed preset is a broken committed file, not something to
+          # discover while the templates are already downloaded. The names are what
+          # --export-release matches below, so this is the same lookup the export
+          # steps perform.
+          [ -f export_presets.cfg ] \
+            || { echo "FAIL: export_presets.cfg is not in the checkout (it is committed; see docs/BUILD.md)"; exit 1; }
+          for preset in "$PRESET" "$WEB_PRESET" "$WIN_PRESET"; do
+            grep -qF "name=\"$preset\"" export_presets.cfg \
+              || { echo "FAIL: no preset named '$preset' in export_presets.cfg"; exit 1; }
+          done
+          echo "presets: export_presets.cfg has $(grep -c '^name=' export_presets.cfg) presets, all three export names present"
 
       - name: Export ${{ env.PRESET }}
         run: |
