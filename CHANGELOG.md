@@ -98,12 +98,14 @@ Changes merged to `main` after the `v0.2.4` tag, not yet in a release.
   render environment. The capture box no longer renders the way it did when the set was
   shot, and refreshing only the frames that show new work would leave the README mixing
   two renderings of the same screens. The menu is the one shot that does show new work:
-  it now carries the **Sound** row #72 shipped with, and START sits below it. The other
-  four re-render the scenes their captions already describe — the mid-round table, the
-  Anchor target prompt, the win line over the final scoreboard, and the two-human
-  pass-device gate. Captured with `scripts/tools/capture_shots.gd` under Xvfb, pointed at
-  the driver's own settings file so the player's remembered menu stays untouched. Images
-  only: no code, no caption changed. (#75)
+  it now carries the **Sound** row, which #33 shipped and #72 only taught the menu to
+  remember, and START sits below it. The other four re-render the scenes their
+  captions already describe — the mid-round table, the Anchor target prompt, the win
+  line over the final scoreboard, and the two-human pass-device gate. Captured with
+  `scripts/tools/capture_shots.gd` under Xvfb, pointed at the driver's own settings
+  file so the player's remembered menu stays untouched. Images only: no code changed,
+  and the under-described menu caption was reported rather than edited, README being
+  outside that PR's scope. (#75)
 
 ## [0.2.4] - 2026-12-30
 
