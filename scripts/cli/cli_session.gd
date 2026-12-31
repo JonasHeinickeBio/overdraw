@@ -56,12 +56,18 @@ commands:
                                until the game is over
   profile <seat> <profile>     play that seat with the given bot profile
                                (reckless|balanced|cautious) from its next decision
-  matchup <profileA> <profileB> <games> [seed]
+  matchup <profileA> <profileB> [--runs] <games> [seed] [fmt]
                                run N two-player bot games, A versus B, swapping
                                the dealer seat every game, and report the
-                               head-to-head
-  sim <games> <bots> [seed] [fmt] run N bot-only games, report results; fmt
-                                = csv|jsonl also prints per-game stats
+                               head-to-head; games is 1-200, or up to 2000 with
+                               --runs in front of it; fmt = csv|jsonl also
+                               prints per-game stats
+  sim <games> <bots|rbc> [seed] [fmt]
+                               run N bot-only games, report results; the bots
+                               slot is a seat count on the rotation (reckless,
+                               balanced, cautious) or one letter per seat, so
+                               rbcr is four seats; fmt = csv|jsonl also prints
+                               per-game stats
   log [n]                      show last n log lines (default 15)
   json [on|off]                also print a machine-readable JSON line per command
   help                         this text
@@ -81,28 +87,34 @@ const COMMAND_WORDS := [
 ## next command word start a new command, which is why `action drop` is one
 ## command — `drop` is the target — and not `action` followed by `drop`.
 ## `sim` reserves a fourth slot for the optional export format (`csv`/`jsonl`),
-## a word that follows its three integer arguments — see EXPORT_WORDS.
+## a word that follows its three integer arguments — see EXPORT_WORDS.  Its second
+## slot is a profile-slot: an integer seat count, or a `r`/`b`/`c` letters token
+## naming every seat's profile (see `PROFILE_LETTERS`); the arity is unchanged.
 ## `matchup` is in NUMERIC_ARGS: its two profile words are pinned by ARG_WORDS and
-## the other two slots are integers, so no slot is free-form.  `profile` is not,
-## like `action`: its first slot is a seat, and a seat name can be any word.
-const ARG_MAX := {"new": 3, "sim": 4, "profile": 2, "matchup": 4, "log": 1,
+## the other slots are the optional `--runs` flag, the two integers and the optional
+## export word, so a slot accepts an integer, a profile word or one of those words.
+## `profile` is not numeric, like `action`: its first slot is a seat, and a name can
+## be any word.
+const ARG_MAX := {"new": 3, "sim": 4, "profile": 2, "matchup": 6, "log": 1,
 	"action": 1, "json": 1}
 
 ## Commands whose arguments are all integers.  A command word is never an
 ## integer, so for these a command word always begins the next command:
 ## `sim 3 hit` is `sim 3` and then `hit`.  `action` is absent on purpose: its
 ## argument is a seat name, and a name can be any word, `drop` included.
-## `sim` is listed although its last slot is the export word: the splitter then
-## accepts an integer or one of EXPORT_WORDS for it (see _is_argument).
-## `matchup` is listed for the same reason: two profile words (PROFILE_WORDS)
-## then the integer `games` and optional `seed`, so a slot accepts either kind.
+## `sim` is listed although its second slot may be a profile letters token and its
+## last an export word: the splitter accepts an integer, one of EXPORT_WORDS, or a
+## `PROFILE_LETTERS` token for it (see `_is_argument`).
+## `matchup` is listed for the same reason: two profile words (PROFILE_WORDS) then
+## the optional `--runs` flag, the integers `games` and `seed` and an optional export
+## word, so a slot accepts an integer or one of those words.
 const NUMERIC_ARGS := ["new", "sim", "matchup", "log"]
 
-## Words `sim` accepts in its optional export-format slot, after the integers.
-## The one-shot splitter will not let a bare `csv` or `jsonl` start a new command
-## while that slot is still open, so `cmd sim 5 3 7 csv` stays one command even
-## unquoted.  Only these two words: an unrecognised trailing word is not a format
-## and so belongs to whatever command follows.
+## Words `sim` and `matchup` accept in their optional export-format slot, after the
+## integers.  The one-shot splitter will not let a bare `csv` or `jsonl` start a new
+## command while that slot is still open, so `cmd sim 5 3 7 csv` stays one command
+## even unquoted.  Only these two words: an unrecognised trailing word is not a
+## format and so belongs to whatever command follows.
 const EXPORT_WORDS := ["csv", "jsonl"]
 
 ## The three bot profiles, in `Bot.Profile` order, so an index in this list IS
@@ -111,6 +123,39 @@ const EXPORT_WORDS := ["csv", "jsonl"]
 ## next command instead of being swallowed as its `games` slot.
 const PROFILE_WORDS := ["reckless", "balanced", "cautious"]
 
+## The letters `sim`'s profile-slot accepts, indexed by `Bot.Profile`: seat *i* of
+## a letters token like `rrbc` runs the profile `PROFILE_LETTERS[profile]` — so
+## `r`=reckless, `b`=balanced, `c`=cautious, matching `PROFILE_WORDS` order.  A
+## profile-slot of only these letters names every seat directly (one seat per
+## letter, 2 through 8); any other token in that slot is the plain integer seat
+## count on the deterministic rotation.  `_is_letters` recognises such a token and
+## `_profile_letters` builds the same string from an override table, which is what
+## the export's `profiles` field holds.
+const PROFILE_LETTERS := "rbc"
+## The longest profile letters token `sim` accepts — one letter per seat, and the
+## engine seats run out at 8 (`new` allows 2–8 players).
+const PROFILE_LETTERS_MAX := 8
+
+## The flag that raises `matchup`'s per-command game ceiling.  `games` accepts
+## 1..`MATCHUP_MAX_GAMES` (200) on its own; given `--runs` in the slot before it,
+## games may reach `MATCHUP_RUNS_MAX` (2000) instead, which is what the per-profile
+## analysis pass needed: 600 games of one pair off a single seed base, rather than
+## three separate commands whose reports then have to be summed by hand.  The count
+## itself stays in `games`, so the flag only lifts the guard.  `_cmd_matchup` owns
+## the messages; the splitter only needs to keep the flag attached to the command
+## (see ARG_WORDS and NUMERIC_ARGS).
+const RUNS_FLAG := "--runs"
+const MATCHUP_MAX_GAMES := 200
+const MATCHUP_RUNS_MAX := 2000
+
+## The line `_cmd_matchup` refuses with: the same one for a slot that names no
+## profile, a count below 1, a negative seed and an unknown export word, so there is
+## one message to match in the tests and at the terminal.  `1-200` is the ceiling on
+## the positional count; a run above it is refused with the flag named (RUNS_FLAG),
+## because the bare range no longer says what to do about the number typed.
+const MATCHUP_USAGE := ("usage: matchup <profileA> <profileB> <games 1-200> "
+		+ "[seed 0 or positive]")
+
 ## Commands whose argument has to be one of a fixed set of words.  Without this
 ## `json` has one free-form slot and eats whatever follows it, so
 ## `cmd json status` would be a single `json status` command (which is not a
@@ -118,7 +163,11 @@ const PROFILE_WORDS := ["reckless", "balanced", "cautious"]
 ## continue a `json` command.
 ## `profile` is absent on purpose: its first slot is a seat, which may be a name,
 ## so both of its slots are free-form (like `action`'s).
-const ARG_WORDS := {"json": ["on", "off"], "matchup": PROFILE_WORDS}
+## `matchup` takes its two profile words plus the optional export format and the
+## optional `--runs` flag (its integers are handled by NUMERIC_ARGS), so a slot
+## accepts an integer or one of these words (see `_is_argument`).
+const ARG_WORDS := {"json": ["on", "off"],
+	"matchup": PROFILE_WORDS + EXPORT_WORDS + [RUNS_FLAG]}
 
 ## Commands that read or change the current game, so they print a JSON line when
 ## `json` mode is on.  `help`, `json`, `sim`, `matchup` and the quit words are meta
@@ -542,12 +591,36 @@ func _cmd_profile(parts: Array) -> void:
 
 func _cmd_sim(parts: Array) -> void:
 	var games := _int_arg(parts, 1, 10)
-	var bots := _int_arg(parts, 2, 3)
+	# Slot 2 is a profile-slot: either an integer seat count (the seats then run
+	# the deterministic rotation `_bot_for` gives them) or a letters token naming
+	# every seat directly, one PROFILE_LETTERS character each — `rbcr` is four
+	# seats: reckless, balanced, cautious, reckless.  Lowercased once, because
+	# every other CLI argument is case-insensitive too.
+	var slot := String(parts[2]).to_lower() if parts.size() > 2 else ""
 	var seed_val := _int_arg(parts, 3, 0)
 	# Optional 4th argument (a word, so it is taken as-is): the export format.
 	var fmt := String(parts[4]).to_lower() if parts.size() > 4 else ""
 	if not fmt.is_empty() and not EXPORT_WORDS.has(fmt):
 		_fail("usage: sim <games 1-10000> <bots 2-8> [seed] [csv|jsonl]")
+		return
+	var overrides := {}
+	var bots := _int_arg(parts, 2, 3)
+	if _is_letters(slot):
+		# One seat per letter, each on the profile that letter names, so a batch of
+		# `sim 300 rrbc 7` compares three reckless seats against one balanced and
+		# one cautious without a second command.  `bots` (= the length) still has to
+		# clear the 2..8 seat guard below, which is what rejects a lone `r`.
+		bots = slot.length()
+		for i in range(bots):
+			overrides[i] = PROFILE_LETTERS.find(slot[i])
+	elif not slot.is_empty() and not slot.is_valid_int() and not EXPORT_WORDS.has(slot):
+		# Neither kind the slot takes: a typo like `rbx` or `turbo`.  One clean
+		# error naming both forms, instead of falling back to the default 3 seats
+		# and reporting a game the reader did not ask for.  (`csv`/`jsonl` here is
+		# the export word in the wrong slot, which the positional read below has
+		# always ignored; it is not this command's business to reinterpret.)
+		_fail("usage: sim <games 1-10000> <bots 2-8 or profiles like rbcr> "
+				+ "[seed] [csv|jsonl]")
 		return
 	if games < 1 or games > 10000 or bots < 2 or bots > 8 or seed_val < 0:
 		_fail("usage: sim <games 1-10000> <bots 2-8> [seed 0 or positive]")
@@ -571,7 +644,9 @@ func _cmd_sim(parts: Array) -> void:
 		s.start_game(names, base + g)
 		# Play the whole game out, capturing each round's per-seat outcome, and
 		# build its export row.  `_run_sim_game` mutates `s` to GAME_OVER (see it).
-		var row := _run_sim_game(s, base + g)
+		# `overrides` is empty for an integer seat count, so the plain form of this
+		# command keeps playing the rotation it always did, byte for byte.
+		var row := _run_sim_game(s, base + g, overrides)
 		if s.phase == GameState.Phase.GAME_OVER:
 			completed += 1
 			wins[s.winner] = wins.get(s.winner, 0) + 1
@@ -580,8 +655,13 @@ func _cmd_sim(parts: Array) -> void:
 				scores_total += p.total_score
 		if not fmt.is_empty():
 			rows.append(row)
+	# The table line names the seat count; a letters batch names the composition
+	# too, so the reader can tell `rbcr` from `cbrb` without the export.
+	var table := "%d bots" % bots
+	if not overrides.is_empty():
+		table = "%d bots (%s)" % [bots, _profile_letters(overrides, bots)]
 	_emit(_summary_line("sim", games, completed, bots, rounds_total, scores_total,
-		"%d bots" % bots))
+		table))
 	for i in range(bots):
 		_emit("  Bot %d: %d wins" % [i + 1, wins.get(i, 0)])
 	# Machine-readable block, printed after the human summary so the summary stays
@@ -595,14 +675,36 @@ func _cmd_matchup(parts: Array) -> void:
 	## Head-to-head between two bot profiles: `games` two-player, bot-only games,
 	## profileA versus profileB, reported per *side* rather than per seat because
 	## the seats swap.  Runs its own games off its own seed base, exactly like
-	## `sim`, so the session's current game (if there is one) is untouched, and it
-	## prints no csv/jsonl tail: the point is the comparison, not the export.
+	## `sim`, so the session's current game (if there is one) is untouched, and
+	## `csv`/`jsonl` prints the same per-game tail `sim` does (see `_export_block`),
+	## one row per game, so a long run can be plotted instead of read off five lines.
 	var prof_a := _profile_arg(parts, 1)
 	var prof_b := _profile_arg(parts, 2)
-	var games := _int_arg(parts, 3, 0)  # 0 is out of bounds, so `games` is required
-	var seed_val := _int_arg(parts, 4, 0)
-	if prof_a < 0 or prof_b < 0 or games < 1 or games > 200 or seed_val < 0:
-		_fail("usage: matchup <profileA> <profileB> <games 1-200> [seed 0 or positive]")
+	# `--runs` sits in front of the count and lifts the ceiling on it (see
+	# RUNS_FLAG); it shifts the two optional slots after `games` one word along, so
+	# `--runs 600 42 csv` and a plain `600 42 csv` read the same three values.
+	var flagged := parts.size() > 3 and String(parts[3]).to_lower() == RUNS_FLAG
+	var off := 1 if flagged else 0
+	var games := _int_arg(parts, 3 + off, 0)  # 0 is out of bounds, so `games` is required
+	var seed_val := _int_arg(parts, 4 + off, 0)
+	var fmt := String(parts[5 + off]).to_lower() if parts.size() > 5 + off else ""
+	var ceiling := MATCHUP_RUNS_MAX if flagged else MATCHUP_MAX_GAMES
+	if prof_a < 0 or prof_b < 0 or games < 1 or seed_val < 0:
+		_fail(MATCHUP_USAGE)
+		return
+	if games > ceiling:
+		# Over the count this command was willing to take before the flag existed:
+		# name the flag, since the bare range no longer says what to do about the
+		# number typed.  Given the flag, the same number is simply past its ceiling.
+		if flagged:
+			_fail("%s — '%s' takes at most %d games" % [
+				MATCHUP_USAGE, RUNS_FLAG, MATCHUP_RUNS_MAX])
+		else:
+			_fail("%s — or '%s' before the count, up to %d games" % [
+				MATCHUP_USAGE, RUNS_FLAG, MATCHUP_RUNS_MAX])
+		return
+	if not fmt.is_empty() and not EXPORT_WORDS.has(fmt):
+		_fail(MATCHUP_USAGE)
 		return
 	# One base, offset per game, for the same reason `sim` does it (see `_cmd_sim`):
 	# passing 0 to `start_game` per game would reseed from the clock every time.
@@ -612,6 +714,7 @@ func _cmd_matchup(parts: Array) -> void:
 	var completed := 0  ## games that actually reached GAME_OVER
 	var rounds_total := 0
 	var scores_total := 0
+	var rows: Array = []  ## per-game stats, one dict each (built only when exporting)
 	for g in range(games):
 		# Even games give the dealer seat to A, odd games to B (see
 		# `_matchup_overrides`), so an odd `games` leaves A one game up on it —
@@ -623,16 +726,21 @@ func _cmd_matchup(parts: Array) -> void:
 		s.start_game(names, base + g)
 		# `_run_sim_game` plays the whole game out and mutates `s` to GAME_OVER
 		# (or leaves it short, when the guard fires); the row it returns is what
-		# `sim` exports, and matchup only wants the finished state, so ignore it.
-		_run_sim_game(s, base + g, overrides)
+		# `sim` exports, and matchup exports the same shape with its `profiles`
+		# field naming which side is where this game.
+		var row := _run_sim_game(s, base + g, overrides)
 		dealt[seat_a] += 1
 		if s.phase != GameState.Phase.GAME_OVER:
+			if not fmt.is_empty():
+				rows.append(row)  # still one row per game, as `sim` does
 			continue
 		completed += 1
 		rounds_total += s.round_number
 		for p in s.players:
 			scores_total += p.total_score
 		wins[0 if s.winner == seat_a else 1] += 1
+		if not fmt.is_empty():
+			rows.append(row)
 	# The averages, rounding and wording are `sim`'s (`_summary_line`); only the
 	# table field differs, and it names the profiles in input order.
 	_emit(_summary_line("matchup", games, completed, 2, rounds_total, scores_total,
@@ -643,6 +751,11 @@ func _cmd_matchup(parts: Array) -> void:
 	_emit("  seat swap: A dealt %d games, B dealt %d (odd games flip the sides)" % [
 		dealt[0], dealt[1]])
 	_emit("  seed: %d" % base)
+	# Machine-readable block, after the human report, exactly like `sim`: the
+	# summary stays the stable head of the stream.
+	if not fmt.is_empty():
+		for line in _export_block(fmt, rows, 2):
+			_emit(line)
 
 
 static func _matchup_overrides(prof_a: int, prof_b: int, game: int) -> Dictionary:
@@ -661,7 +774,8 @@ static func _matchup_overrides(prof_a: int, prof_b: int, game: int) -> Dictionar
 static func _run_sim_game(s: GameState, game_seed: int,
 		overrides: Dictionary = {}) -> Dictionary:
 	## Play `s` to GAME_OVER with the per-seat bots (`_bot_for`, with `overrides`
-	## applied — empty for `sim`, the two compared profiles for `matchup`),
+	## applied — empty for `sim`'s rotation, the letters table for a profile-slot
+	## batch like `sim 300 rbcr`, and the two compared profiles for `matchup`),
 	## recording each round's per-seat outcome (busts/overdraws) as it ends, and
 	## return the game's export row (see _sim_stats_row).  Mutates `s`; a game that
 	## somehow hits the guard still returns a row (winner == -1), so N games give
@@ -703,7 +817,8 @@ static func _run_sim_game(s: GameState, game_seed: int,
 		# The last round ended in GAME_OVER, so the ROUND_END branch never ran for
 		# it; the round flags are still intact here.
 		_count_round_outcome(s, busts, ods)
-	return _sim_stats_row(game_seed, s, busts, ods)
+	return _sim_stats_row(game_seed, s, busts, ods,
+			_profile_letters(overrides, s.players.size()))
 
 
 static func _count_round_outcome(s: GameState, busts: Array, ods: Array) -> void:
@@ -721,11 +836,15 @@ static func _count_round_outcome(s: GameState, busts: Array, ods: Array) -> void
 
 
 static func _sim_stats_row(game_seed: int, s: GameState, busts: Array,
-		ods: Array) -> Dictionary:
+		ods: Array, profiles: String) -> Dictionary:
 	## One game reduced to its export record.  `scores` is each seat's final total;
 	## `busts` and `overdraws` are the per-seat tallies `_count_round_outcome` built.
-	## A game that never reached GAME_OVER (only the guard could cause that) records
-	## winner == -1 but still gets a row, so N games always produce N rows.
+	## `profiles` is the letters form of who played which seat (`_profile_letters`),
+	## so a row from a mixed batch says what its seat numbers meant — the column is
+	## there for a plain `sim 5 3` too ("rbc", the rotation), which keeps every row
+	## of an export the same shape.  A game that never reached GAME_OVER (only the
+	## guard could cause that) records winner == -1 but still gets a row, so N games
+	## always produce N rows.
 	var scores: Array = []
 	for p in s.players:
 		scores.append(p.total_score)
@@ -736,22 +855,27 @@ static func _sim_stats_row(game_seed: int, s: GameState, busts: Array,
 		"scores": scores,
 		"busts": busts,
 		"overdraws": ods,
+		"profiles": profiles,
 	}
 
 
 static func _csv_header(bots: int) -> String:
-	## `seed,winner,rounds,` then one `score_<seat>` column per seat (0-based).
+	## `seed,winner,rounds,` then one `score_<seat>` column per seat (0-based), then
+	## the `profiles` column (see `_sim_stats_row`).
 	var cols := PackedStringArray(["seed", "winner", "rounds"])
 	for i in range(bots):
 		cols.append("score_%d" % i)
+	cols.append("profiles")
 	return ",".join(cols)
 
 
 static func _stats_line_csv(row: Dictionary) -> String:
-	## One csv row: the three scalar columns then the per-seat scores, no quoting
-	## needed because every value is an integer and no field can hold a comma.
+	## One csv row: the three scalar columns, the per-seat scores, then the profile
+	## letters.  No quoting is needed: every score is an integer and `profiles` is
+	## letters from PROFILE_LETTERS, so no field can hold a comma.
 	var fields: Array = [row["seed"], row["winner"], row["rounds"]]
 	fields.append_array(row["scores"])
+	fields.append(row["profiles"])
 	var cols := PackedStringArray()
 	for x in fields:
 		cols.append(str(x))
@@ -857,8 +981,9 @@ static func command_lines(tokens: PackedStringArray) -> Array[String]:
 	var slots := 0  ## argument slots left for the command in `current`
 	var numeric := false  ## ... whether each of them has to be an integer, ...
 	var picks: Array = []  ## ... or one of a fixed set of words (see ARG_WORDS)
+	var letters := false  ## ... or a `sim` profile-slot word (see `_is_profile_token`)
 	for word in words:
-		if current.is_empty() or not _is_argument(word, slots, numeric, picks):
+		if current.is_empty() or not _is_argument(word, slots, numeric, picks, letters):
 			if not current.is_empty():
 				lines.append(_join_words(current))
 			current = PackedStringArray([word])
@@ -866,13 +991,18 @@ static func command_lines(tokens: PackedStringArray) -> Array[String]:
 			if COMMAND_WORDS.has(lower):
 				slots = int(ARG_MAX.get(lower, 0))
 				numeric = NUMERIC_ARGS.has(lower)
-				# `sim` has both integer slots and one trailing export word, so its
-				# last slot is constrained to EXPORT_WORDS (not an ARG_WORDS pick).
+				# `sim` has integer slots, a profile letters slot and a trailing
+				# export word, so its open slots take any of the three (not an
+				# ARG_WORDS pick).  No command word is made only of PROFILE_LETTERS
+				# characters, so accepting a letters token here cannot hide the
+				# start of the next command.
 				picks = EXPORT_WORDS if lower == "sim" else ARG_WORDS.get(lower, [])
+				letters = lower == "sim"
 			else:
 				slots = -1  # unknown command: take its words as they come
 				numeric = false
 				picks = []
+				letters = false
 			continue
 		current.append(word)
 		if slots > 0:
@@ -883,21 +1013,70 @@ static func command_lines(tokens: PackedStringArray) -> Array[String]:
 
 
 static func _is_argument(word: String, slots: int, numeric: bool,
-		picks: Array) -> bool:
+		picks: Array, letters: bool = false) -> bool:
 	## Whether `word` continues the command being assembled instead of starting
 	## a new one.  `slots` < 0 marks an unknown command, which takes anything up
 	## to the next command word; `slots` == 0 means the command is complete;
 	## `numeric` and `picks` narrow what an open slot accepts.  A command with
 	## both (`sim`: integers then one export word) accepts either kind per slot.
+	## `letters` adds the third kind: a plausible profile-slot word, which is how
+	## `sim`'s `rbcr` argument (and a typo like `rbx`, so that it can be refused with
+	## one clean usage error) reaches `_cmd_sim` instead of starting a new command.
+	## See `_is_profile_token`.
 	if slots < 0:
 		return not COMMAND_WORDS.has(word.to_lower())
 	if slots == 0:
 		return false
+	if letters and _is_profile_token(word):
+		return true
 	if not picks.is_empty():
 		return (word.is_valid_int() and numeric) or picks.has(word.to_lower())
 	if numeric:
 		return word.is_valid_int()
 	return true
+
+
+static func _is_profile_token(word: String) -> bool:
+	## Whether an open `sim` slot may hold `word`: anything that could be a profile
+	## slot entry rather than the next command — a short word that is not one of
+	## `COMMAND_WORDS`.  That is deliberately wider than `_is_letters`, which only
+	## accepts the valid form: grouping a typo like `rbx` with the command is what
+	## lets `_cmd_sim` answer it with the one usage error it deserves, where leaving
+	## it to the splitter would play a default 3-bot game and then report a bogus
+	## command.  A real command word is never swallowed, so `sim 3 hit` still groups
+	## as `sim 3` and then `hit`.
+	if word.length() == 0 or word.length() > PROFILE_LETTERS_MAX:
+		return false
+	if COMMAND_WORDS.has(word.to_lower()):
+		return false
+	return word.is_valid_identifier()
+
+
+static func _is_letters(word: String) -> bool:
+	## Whether `word` is a profile letters token for `sim`'s profile-slot: at least
+	## one character, and every character one of `PROFILE_LETTERS` (case-insensitive,
+	## like every other CLI argument).  See `PROFILE_LETTERS` for the mapping.
+	var lower := word.to_lower()
+	if lower.is_empty():
+		return false
+	for i in lower.length():
+		if PROFILE_LETTERS.find(lower[i]) < 0:
+			return false
+	return true
+
+
+static func _profile_letters(overrides: Dictionary, seats: int) -> String:
+	## The letters form of a seat-to-profile table, in seat order: what each seat
+	## actually plays, so `sim 3 7 rbcr` and `matchup`'s swapping sides export a
+	## `profiles` field a reader can group results by.  A seat with no override is
+	## on the deterministic rotation `_bot_for` gives it, which is why `sim`'s plain
+	## integer seat counts still export a real composition ("rbc" for 3 seats)
+	## rather than an empty field.  Static so `_run_sim_game` can build a row.
+	var out := ""
+	for i in range(seats):
+		var prof := int(overrides.get(i, i % PROFILE_LETTERS.length()))
+		out += PROFILE_LETTERS[prof]
+	return out
 
 
 func _require_turn() -> bool:
@@ -1011,10 +1190,11 @@ static func _seed_base(seed_val: int) -> int:
 
 
 static func _export_block(fmt: String, rows: Array, bots: int) -> PackedStringArray:
-	## The machine-readable tail for a sim run, as whole lines ready to print:
-	## csv is a `seed,winner,rounds,score_0,…` header then one row per game;
-	## jsonl is one compact JSON object per game, no header.  (A GUT test builds the
-	## same thing from `_sim_stats_row` output, so it needn't drive the CLI loop.)
+	## The machine-readable tail for a batched run (`sim` or `matchup`), as whole
+	## lines ready to print: csv is a `seed,winner,rounds,score_0,…,profiles` header
+	## then one row per game; jsonl is one compact JSON object per game, no header.
+	## (A GUT test builds the same thing from `_sim_stats_row` output, so it needn't
+	## drive the CLI loop.)
 	var out := PackedStringArray()
 	for row in rows:
 		out.append(_stats_line_csv(row) if fmt == "csv" else _stats_line_jsonl(row))

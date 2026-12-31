@@ -366,9 +366,12 @@ Rules of thumb:
   meaning: `cmd "new 1 2 42" "hit"`, `cmd "new 1 2 42 hit"` and
   `cmd new 1 2 42 hit` all run the same two commands, and an argument that is
   also a command word survives (`action drop` is one command). A slot that only
-  accepts `on`/`off` (`json`) or one of the three profile words (`matchup`, both
-  via `ARG_WORDS`) is why a bare `json` in the middle of a `cmd` line does not eat
-  the command after it. What does carry meaning is a double-quoted
+  accepts `on`/`off` (`json`) or one of the three profile words plus `csv`, `jsonl`
+  and `--runs` (`matchup`, both via `ARG_WORDS`) is why a bare `json` in the middle
+  of a `cmd` line does not eat the command after it; `sim`'s seats slot takes a
+  profile letters word (`rbcr`) as well as an integer, and any short word there stays
+  with `sim` (`_is_profile_token`) so the command can refuse a typo with one usage
+  error instead of the line breaking in two. What does carry meaning is a double-quoted
   span *inside* a line: `split_words` makes it one argument, so
   `action "Bot 2"` reaches the seat called `Bot 2`; unquoted, a name is one word.
   Each `cmd` run is a fresh process, so state does not carry over between
