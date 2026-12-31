@@ -8,17 +8,29 @@ x86_64 binary, and a browser (HTML5/WASM) build. It installs the same Godot
 `~/.local/share/godot/export_templates/4.8.stable/`, and runs
 `godot --headless --export-release` once per preset.
 
-`export_presets.cfg` stays gitignored (the editor rewrites it with machine-local
-paths), so the workflow generates it and that heredoc is the single source of
-truth. Extract it for a local build — Godot only accepts `;` comments in this
-file, hence the filter:
+`export_presets.cfg` is **committed**: it is the single source of truth for all
+three presets, and the workflow exports straight from it (a `Check export presets`
+step fails the job if the file, or one of the three preset names it looks up, has
+gone missing). A local build is therefore the same command CI runs:
 
 ```bash
-awk '/; PRESET BEGIN/{f=1;next} /; PRESET END/{f=0} f' .github/workflows/release.yml \
-  | sed 's/^          //' > export_presets.cfg
 godot --headless --editor --quit --path .   # import first: the export needs .godot/
 mkdir -p build && godot --headless --path . --export-release "Linux/X11" build/overdraw.x86_64
 ```
+
+Committing it is safe because every `export_path` in the file is **relative**
+(`build/overdraw.x86_64`, `export/web/index.html`, `build/overdraw.exe`): there is
+no machine-local byte in it, a checkout exports what the release job exports, and a
+preset change is a reviewable diff instead of a heredoc edit in a workflow file.
+
+**The caveat that used to justify generating it:** opening *Project ▸ Export…* in
+the Godot editor GUI can rewrite the file — the editor owns it and re-serialises
+what it displays, including keys its own version knows about. The headless commands
+above leave it byte-identical (measured on 4.8: import and all three
+`--export-release` runs, md5 unchanged). If the Export tab did touch it, read the
+`git diff` before committing anything: do not carry incidental editor churn into
+the repo, and if the change is a real preset edit, export and run it locally before
+committing it.
 
 For the Windows preset locally, the same two `windows_release_x86_64*` template
 members have to be in `~/.local/share/godot/export_templates/<ver>.stable/` —
@@ -105,7 +117,7 @@ lines are the engine's, not the CLI's, and a clean headless boot prints them too
 
 ## Windows build
 
-Third preset, same engine, same import cache, same heredoc:
+Third preset, same engine, same import cache, same committed presets file:
 
 ```bash
 mkdir -p build && godot --headless --path . --export-release "Windows Desktop" build/overdraw.exe
