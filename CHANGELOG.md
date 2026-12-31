@@ -15,6 +15,21 @@ the [GitHub repository](https://github.com/JonasHeinickeBio/overdraw).
 
 Changes merged to `main` after the `v0.2.5` tag, not yet in a release.
 
+### Changed
+
+- The three commands that name a profile now read one vocabulary. `profile 1 r` and
+  `matchup r b 10` accept the `PROFILE_LETTERS` letter for the word it stands for, so
+  the asymmetry where `sim 3 rb 41` was a game while `matchup r b 3 41 csv` was a
+  usage error is gone; a *multi*-letter token stays `sim`'s table and is still refused
+  as a profile. `sim`'s seats slot gained the form its two parts never reached glued:
+  a seat count in front of a pattern that cycles across it, so `sim 12 5rb 7` lays out
+  five seats `rbrbr` — a short pattern over a bigger table, which before needed the
+  longhand spelling. `matchup`'s refusal prints the command's whole grammar, `[--runs]`
+  and the export format included, rather than three of its six slots, and `sim` caps one
+  command at 20000 seat-games (games × seats) because its two bounds are each per slot
+  and their product — 10000 games of 8 seats — is four minutes of CPU inside one call.
+  (#83)
+
 ### Continuous integration
 
 - The export presets are now a committed file instead of a workflow heredoc.

@@ -276,6 +276,38 @@ func test_matchup_takes_the_runs_flag_and_the_export_word() -> void:
 		["matchup reckless cautious 3 42 csv", "status"])
 
 
+func test_matchup_takes_profile_letters_in_either_profile_slot() -> void:
+	## The letters belong in `ARG_WORDS` for the same reason the profile words do:
+	## `_cmd_matchup` can only refuse a token that reaches it.  Grouping `r` here is
+	## safe because no command word is spelled `r`, `b` or `c`, so the six slots still
+	## run out at the next real command.
+	assert_eq(_split(["matchup", "r", "b", "3", "41", "csv"]),
+		["matchup r b 3 41 csv"], "a whole letters line is one command")
+	assert_eq(_split(["matchup", "r", "balanced", "2", "7"]),
+		["matchup r balanced 2 7"], "mixed spellings group the same way")
+	assert_eq(_split(["matchup", "reckless", "b", "--runs", "600", "42"]),
+		["matchup reckless b --runs 600 42"], "the flag is unaffected by the spelling")
+	assert_eq(_split(["matchup", "r", "b", "3", "42", "status"]),
+		["matchup r b 3 42", "status"], "and a command word still starts the next command")
+	assert_eq(_split(["matchup", "rb", "b", "3"]), ["matchup", "rb b 3"],
+			"a two-letter token is not an accepted word: the command ends there, and what"
+			+ " follows is the bogus command `_handle` reports once")
+
+
+func test_a_glued_seats_token_stays_with_sim() -> void:
+	## `5rb` is the one seats token that starts with a digit, which makes it not an
+	## identifier and so invisible to the plain `_is_profile_token` test.  Grouping it
+	## (and a typo of the same shape) is what lets `_cmd_sim` answer with the one usage
+	## line the reader needs, instead of playing a default table and then reporting an
+	## unknown command.
+	assert_eq(_split(["sim", "12", "5rb", "7"]), ["sim 12 5rb 7"])
+	assert_eq(_split(["sim", "300", "6rb", "7", "csv"]), ["sim 300 6rb 7 csv"],
+		"the export word still trails a glued seats token")
+	assert_eq(_split(["sim", "3", "5rbx", "7"]), ["sim 3 5rbx 7"], "including the typo form")
+	assert_eq(_split(["sim", "3", "5rb", "hit"]), ["sim 3 5rb", "hit"],
+		"a real command word is never swallowed, digits or no digits")
+
+
 # ---------------------------------------------------------------- invariants
 
 func test_the_two_splitting_steps_agree_on_every_command_line() -> void:
